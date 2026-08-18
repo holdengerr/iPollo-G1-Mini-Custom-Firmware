@@ -40,6 +40,8 @@ sample_once() {
 	[ -n "$last_t" ] && [ "$last_t" = "$now" ] && return 0
 	h="$(pick_hashrate)"
 	spm="$(pick_spm)"
+	# Startup and stopped-state snapshots are gaps, not measured zero performance.
+	awk -v h="$h" -v s="$spm" 'BEGIN { exit !((h + 0) > 0 || (s + 0) > 0) }' || return 0
 	spm1="$(num_field '@.accepted_per_min_1m')"
 	spm5="$(num_field '@.accepted_per_min_5m')"
 	accepted="$(num_field '@.accepted')"

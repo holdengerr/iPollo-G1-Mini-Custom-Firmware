@@ -24,7 +24,7 @@ Find the miner from your router or DHCP lease table, then open the dashboard in 
 1. Open the dashboard and confirm live stats are updating.
 2. Open the Admin page and log in with `admin` / `admin`.
 3. Change the password.
-4. Save pool settings.
+4. Enter your own pool account/worker identity and save the pool settings.
 5. Confirm the miner is running on the safe profile.
 6. Confirm accepted shares increase.
 

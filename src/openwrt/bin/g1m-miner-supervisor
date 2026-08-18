@@ -1,0 +1,65 @@
+#!/bin/sh
+
+STATE_FILE=/root/custom-miner-last-exit.json
+MIN_DELAY=5
+MAX_DELAY=60
+STABLE_SECONDS=300
+
+child=""
+stopping=0
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\r/\\r/g; s/\n/\\n/g'
+}
+
+stop_child() {
+	stopping=1
+	if [ -n "$child" ]; then
+		kill -TERM "$child" 2>/dev/null || true
+		wait "$child" 2>/dev/null || true
+	fi
+	exit 0
+}
+
+trap stop_child TERM INT HUP
+
+[ "$#" -gt 0 ] || {
+	echo "g1m-miner-supervisor: missing command" >&2
+	exit 2
+}
+
+delay=$MIN_DELAY
+restart_count=0
+
+while [ "$stopping" -eq 0 ]; do
+	started="$(date +%s)"
+	echo "miner-supervisor launch=$((restart_count + 1)) at=$(date -u +%FT%TZ)"
+	"$@" &
+	child=$!
+	wait "$child"
+	rc=$?
+	child=""
+	ended="$(date +%s)"
+	runtime=$((ended - started))
+	restart_count=$((restart_count + 1))
+
+	tmp="${STATE_FILE}.tmp.$$"
+	printf '{"updated_at":"%s","exit_code":%s,"runtime_seconds":%s,"restart_count":%s,"next_delay_seconds":%s,"command":"%s"}\n' \
+		"$(date -u +%FT%TZ)" "$rc" "$runtime" "$restart_count" "$delay" "$(json_escape "$1")" > "$tmp"
+	mv "$tmp" "$STATE_FILE"
+	echo "miner-supervisor exit_code=$rc runtime_seconds=$runtime restart_in_seconds=$delay"
+
+	[ "$stopping" -eq 0 ] || exit 0
+	sleep "$delay" &
+	child=$!
+	wait "$child" 2>/dev/null || true
+	child=""
+	[ "$stopping" -eq 0 ] || exit 0
+
+	if [ "$runtime" -ge "$STABLE_SECONDS" ]; then
+		delay=$MIN_DELAY
+	else
+		delay=$((delay * 2))
+		[ "$delay" -le "$MAX_DELAY" ] || delay=$MAX_DELAY
+	fi
+done

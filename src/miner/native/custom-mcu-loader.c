@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,8 +50,17 @@ static unsigned int entry_retry_ms = 0;
 static int reopen_after_reset = 0;
 static int skip_gpio_prep = 0;
 static int stock_write_compat = 0;
+static char last_failure[192] = "not-started";
 
 static int load_mcu(struct mcu *m, const struct fw_image *app, const struct fw_image *loader);
+static int write_text_file(const char *path, const char *text);
+
+static void set_failure(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(last_failure, sizeof(last_failure), fmt, ap);
+  va_end(ap);
+}
 
 static void msleep(unsigned int ms) {
   struct timespec ts;
@@ -235,16 +245,6 @@ static int mcu_read(struct mcu *m, uint32_t reg, uint32_t *value) {
   return -1;
 }
 
-static int mcu_write_strict(struct mcu *m, uint32_t reg, uint32_t value) {
-  unsigned char data[8] = {
-    (unsigned char)(reg >> 24), (unsigned char)(reg >> 16),
-    (unsigned char)(reg >> 8), (unsigned char)reg,
-    (unsigned char)(value >> 24), (unsigned char)(value >> 16),
-    (unsigned char)(value >> 8), (unsigned char)value
-  };
-  return write_full(m->fd, data, sizeof(data));
-}
-
 static int mcu_write(struct mcu *m, uint32_t reg, uint32_t value) {
   unsigned char data[8] = {
     (unsigned char)(reg >> 24), (unsigned char)(reg >> 16),
@@ -295,6 +295,7 @@ static int mcu_write_block4(struct mcu *m, uint32_t reg, const unsigned char *p)
 
 static int mcu_write_checked(struct mcu *m, uint32_t reg, uint32_t value, const char *tag) {
   if (mcu_write(m, reg, value) < 0) {
+    set_failure("write-%s reg=0x%08x errno=%d", tag, reg, errno);
     fprintf(stderr, "write failed %s reg=0x%08x value=0x%08x errno=%d %s\n",
             tag, reg, value, errno, strerror(errno));
     return -1;
@@ -336,22 +337,19 @@ static int detect_mcu(struct mcu *m, int bus_override, int allow_probe_write) {
 
 static void set_thread_name_for_bus(int bus) {
   char name[16];
-  snprintf(name, sizeof(name), "%d/MCUDownloader", bus);
+  snprintf(name, sizeof(name), "MCUDown-%c", (bus >= 0 && bus <= 9) ? ('0' + bus) : '?');
   (void)prctl(PR_SET_NAME, name, 0, 0, 0);
 }
 
 static int run_reset_echo(int reset, int value) {
-  char cmd[160];
-  FILE *fp;
-  snprintf(cmd, sizeof(cmd), "echo %d > /sys/class/leds/reset%d/brightness", value, reset);
+  char path[96];
+  const char *text = value ? "1" : "0";
+  snprintf(path, sizeof(path), "/sys/class/leds/reset%d/brightness", reset);
   if (verbose) fprintf(stderr, "reset%d=%d\n", reset, value);
-  fp = popen(cmd, "r");
-  if (!fp) {
-    if (verbose) fprintf(stderr, "warning: popen failed: %s: %s\n", cmd, strerror(errno));
-    return -1;
-  }
-  if (pclose(fp) < 0) {
-    if (verbose) fprintf(stderr, "warning: pclose failed: %s: %s\n", cmd, strerror(errno));
+  if (write_text_file(path, text) < 0) {
+    set_failure("reset%d-write-%d errno=%d", reset, value, errno);
+    fprintf(stderr, "mcu-loader reset=%d value=%d result=failed errno=%d %s\n",
+            reset, value, errno, strerror(errno));
     return -1;
   }
   return 0;
@@ -405,82 +403,37 @@ static void stock_gpio_probe_prep(void) {
     usleep(0x2710);
     if (verbose) fprintf(stderr, "gpio%d value=%d\n", gpio, read_gpio_value(gpio));
   }
+  fprintf(stderr, "mcu-loader gpio-hints gpio96=%d gpio97=%d gpio98=%d\n",
+          read_gpio_value(96), read_gpio_value(97), read_gpio_value(98));
 }
 
 static int led_reset_pulse(int bus) {
   int reset = bus + 1;
   set_thread_name_for_bus(bus);
-  run_reset_echo(reset, 0);
+  if (run_reset_echo(reset, 0) < 0) return -1;
   msleep(reset_delay_ms);
-  run_reset_echo(reset, 1);
+  if (run_reset_echo(reset, 1) < 0) return -1;
   msleep(reset_delay_ms);
   return 0;
 }
 
-static void led_reset_pulse_range(int bus_override) {
-  if (bus_override >= 0) {
-    led_reset_pulse(bus_override);
-    return;
-  }
-  for (int bus = 0; bus <= 2; bus++) led_reset_pulse(bus);
-}
-
 static int crcs_match(struct mcu *m, const struct fw_image *app, const struct fw_image *loader) {
   uint32_t a0 = 0, a1 = 0, l0 = 0, l1 = 0;
-  if (mcu_read(m, REG_APP_CODE_CRC, &a0) < 0 || mcu_read(m, REG_APP_DATA_CRC, &a1) < 0 ||
-      mcu_read(m, REG_LOADER_CODE_CRC, &l0) < 0 || mcu_read(m, REG_LOADER_DATA_CRC, &l1) < 0) {
-    return 0;
-  }
+  if (mcu_read(m, REG_APP_CODE_CRC, &a0) < 0) { set_failure("crc-read-app-code errno=%d", errno); return 0; }
+  if (mcu_read(m, REG_APP_DATA_CRC, &a1) < 0) { set_failure("crc-read-app-data errno=%d", errno); return 0; }
+  if (mcu_read(m, REG_LOADER_CODE_CRC, &l0) < 0) { set_failure("crc-read-loader-code errno=%d", errno); return 0; }
+  if (mcu_read(m, REG_LOADER_DATA_CRC, &l1) < 0) { set_failure("crc-read-loader-data errno=%d", errno); return 0; }
   printf("crc live app_code=0x%08x app_data=0x%08x loader_code=0x%08x loader_data=0x%08x\n",
          a0, a1, l0, l1);
   printf("crc want app_code=0x%08x app_data=0x%08x loader_code=0x%08x loader_data=0x%08x\n",
          app->code_crc, app->data_crc, loader->code_crc, loader->data_crc);
-  return a0 == app->code_crc && a1 == app->data_crc &&
-         l0 == loader->code_crc && l1 == loader->data_crc;
-}
-
-static int detect_downloader_with_stock_reset(struct mcu *m, int bus_override) {
-  int start = bus_override >= 0 ? bus_override : 0;
-  int end = bus_override >= 0 ? bus_override : 2;
-
-  stock_gpio_probe_prep();
-
-  for (int bus = start; bus <= end; bus++) {
-    uint32_t v = 0;
-    if (mcu_open_bus(bus, m) < 0) {
-      if (verbose) fprintf(stderr, "bus %d open/ioctl failed: %s\n", bus, strerror(errno));
-      continue;
-    }
-
-    led_reset_pulse(bus);
-    if (reopen_after_reset) {
-      mcu_close(m);
-      msleep(20);
-      if (mcu_open_bus(bus, m) < 0) {
-        if (verbose) fprintf(stderr, "bus %d reopen after reset failed: %s\n", bus, strerror(errno));
-        continue;
-      }
-    }
-    for (unsigned int elapsed = 0; elapsed <= probe_window_ms; elapsed += 50) {
-      errno = 0;
-      if (mcu_write(m, 0x4f000230U, 0xaaaaaaaaU) == 0 &&
-          mcu_read(m, 0x4f000230U, &v) == 0) {
-        if (verbose) fprintf(stderr, "bus %d scratch=0x%08x after %ums\n", bus, v, elapsed);
-        if (v == 0xaaaaaaaaU) {
-          if (verbose) fprintf(stderr, "mcu downloader bus=%d slave=0x%02x\n", bus, MCU_SLAVE);
-          return 0;
-        }
-      } else if (verbose && elapsed == 0) {
-        fprintf(stderr, "bus %d scratch probe failed: %s\n", bus, strerror(errno));
-      }
-      msleep(50);
-    }
-
-    mcu_close(m);
+  if (a0 == app->code_crc && a1 == app->data_crc &&
+      l0 == loader->code_crc && l1 == loader->data_crc) {
+    set_failure("none");
+    return 1;
   }
-
-  fprintf(stderr, "no MCU I2C downloader found after stock reset/probe sequence\n");
-  return -1;
+  set_failure("crc-mismatch live=%08x/%08x/%08x/%08x", a0, a1, l0, l1);
+  return 0;
 }
 
 static int try_load_after_stock_reset(int bus_override, const struct fw_image *app,
@@ -492,35 +445,51 @@ static int try_load_after_stock_reset(int bus_override, const struct fw_image *a
 
   for (int bus = start; bus <= end; bus++) {
     uint32_t scratch = 0;
+    int scratch_ok = 0;
     struct mcu trial = {-1, -1};
+    fprintf(stderr, "mcu-loader bus=%d reset=%d stage=open\n", bus, bus + 1);
     if (mcu_open_bus(bus, &trial) < 0) {
-      if (verbose) fprintf(stderr, "bus %d open/ioctl failed before load try: %s\n", bus, strerror(errno));
+      set_failure("bus-%d-open errno=%d", bus, errno);
+      fprintf(stderr, "mcu-loader bus=%d stage=open result=failed errno=%d %s\n",
+              bus, errno, strerror(errno));
       continue;
     }
 
-    led_reset_pulse(bus);
+    fprintf(stderr, "mcu-loader bus=%d stage=reset result=starting\n", bus);
+    if (led_reset_pulse(bus) < 0) {
+      fprintf(stderr, "mcu-loader bus=%d stage=reset result=failed reason=%s\n", bus, last_failure);
+      mcu_close(&trial);
+      continue;
+    }
     if (reopen_after_reset) {
       mcu_close(&trial);
       msleep(20);
       if (mcu_open_bus(bus, &trial) < 0) {
-        if (verbose) fprintf(stderr, "bus %d reopen after reset failed before load try: %s\n", bus, strerror(errno));
+        set_failure("bus-%d-reopen errno=%d", bus, errno);
+        fprintf(stderr, "mcu-loader bus=%d stage=reopen result=failed errno=%d %s\n",
+                bus, errno, strerror(errno));
         continue;
       }
     }
 
-    if (mcu_write(&trial, 0x4f000230U, 0xaaaaaaaaU) == 0 &&
-        mcu_read(&trial, 0x4f000230U, &scratch) == 0) {
-      if (verbose) fprintf(stderr, "bus %d scratch before load=0x%08x\n", bus, scratch);
-    } else if (verbose) {
-      fprintf(stderr, "bus %d scratch before load failed; trying load anyway: %s\n", bus, strerror(errno));
+    for (unsigned int elapsed = 0; elapsed <= probe_window_ms; elapsed += 50) {
+      if (mcu_write(&trial, 0x4f000230U, 0xaaaaaaaaU) == 0 &&
+          mcu_read(&trial, 0x4f000230U, &scratch) == 0 && scratch == 0xaaaaaaaaU) {
+        fprintf(stderr, "mcu-loader bus=%d stage=probe result=ready elapsed_ms=%u\n", bus, elapsed);
+        scratch_ok = 1;
+        break;
+      }
+      if (elapsed < probe_window_ms) msleep(50);
     }
+    if (!scratch_ok) fprintf(stderr, "mcu-loader bus=%d stage=probe result=not-ready continuing=1\n", bus);
 
     if (load_mcu(&trial, app, loader) == 0) {
       printf("firmware loaded on bus %d after reset\n", bus);
+      fprintf(stderr, "mcu-loader bus=%d stage=verify result=ok\n", bus);
       mcu_close(&trial);
       return 0;
     }
-    if (verbose) fprintf(stderr, "bus %d load attempt failed\n", bus);
+    fprintf(stderr, "mcu-loader bus=%d stage=verify result=failed reason=%s\n", bus, last_failure);
     mcu_close(&trial);
   }
 
@@ -534,11 +503,17 @@ static int write_app(struct mcu *m, const struct fw_image *img) {
   uint32_t data_size = img->map.data_end - img->map.data_start;
   if (verbose) fprintf(stderr, "writing app code/data from %s\n", img->path);
   for (uint32_t off = code_off; off < img->len; off += 4) {
-    if (mcu_write_block4(m, data_addr + off, img->data + off) < 0) return -1;
+    if (mcu_write_block4(m, data_addr + off, img->data + off) < 0) {
+      set_failure("app-code-write reg=0x%08x errno=%d", data_addr + off, errno);
+      return -1;
+    }
     if (verbose && ((off - code_off) % 0x4000U) == 0) fprintf(stderr, ".");
   }
   for (uint32_t off = 0; off < data_size; off += 4) {
-    if (mcu_write_block4(m, data_addr + off, img->data + off) < 0) return -1;
+    if (mcu_write_block4(m, data_addr + off, img->data + off) < 0) {
+      set_failure("app-data-write reg=0x%08x errno=%d", data_addr + off, errno);
+      return -1;
+    }
   }
   (void)code_addr;
   if (verbose) fprintf(stderr, "\n");
@@ -550,10 +525,16 @@ static int write_loader(struct mcu *m, const struct fw_image *img) {
   uint32_t data_off = img->map.data_start - img->map.code_start;
   if (verbose) fprintf(stderr, "writing loader code/data from %s\n", img->path);
   for (uint32_t off = 0; off < code_size; off += 4) {
-    if (mcu_write_block4(m, img->map.code_start + off, img->data + off) < 0) return -1;
+    if (mcu_write_block4(m, img->map.code_start + off, img->data + off) < 0) {
+      set_failure("loader-code-write reg=0x%08x errno=%d", img->map.code_start + off, errno);
+      return -1;
+    }
   }
   for (uint32_t off = data_off; off < img->len; off += 4) {
-    if (mcu_write_block4(m, img->map.code_start + off, img->data + off) < 0) return -1;
+    if (mcu_write_block4(m, img->map.code_start + off, img->data + off) < 0) {
+      set_failure("loader-data-write reg=0x%08x errno=%d", img->map.code_start + off, errno);
+      return -1;
+    }
     if (verbose && ((off - data_off) % 0x4000U) == 0) fprintf(stderr, ".");
   }
   if (verbose) fprintf(stderr, "\n");
@@ -572,7 +553,7 @@ static int load_mcu(struct mcu *m, const struct fw_image *app, const struct fw_i
     int ok = 0;
     for (elapsed = 0; elapsed <= entry_retry_ms; elapsed += 10) {
       errno = 0;
-      if (mcu_write_strict(m, 0x40000080U, 0x00008413U) == 0) {
+      if (mcu_write(m, 0x40000080U, 0x00008413U) == 0) {
         if (verbose) fprintf(stderr, "write ok entry reg=0x40000080 value=0x00008413 after %ums\n", elapsed);
         ok = 1;
         break;
@@ -583,6 +564,7 @@ static int load_mcu(struct mcu *m, const struct fw_image *app, const struct fw_i
       usleep(10000);
     }
     if (!ok) {
+      set_failure("write-entry reg=0x40000080 errno=%d", errno);
       fprintf(stderr, "write failed entry reg=0x40000080 value=0x00008413 after retry %ums errno=%d %s\n",
               entry_retry_ms, errno, strerror(errno));
       return -1;
@@ -676,7 +658,12 @@ int main(int argc, char **argv) {
       }
       mcu_close(&m);
       if (try_load_after_stock_reset(bus_override, &app, &loader) < 0) {
-        fprintf(stderr, "firmware load/verify failed on all reset buses\n");
+        if (bus_override >= 0) {
+          fprintf(stderr, "firmware load/verify failed on requested bus %d reason=%s\n",
+                  bus_override, last_failure);
+        } else {
+          fprintf(stderr, "firmware load/verify failed on buses 0-2 reason=%s\n", last_failure);
+        }
         goto out;
       }
       if (detect_mcu(&m, bus_override, 0) < 0) goto out;

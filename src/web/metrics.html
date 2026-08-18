@@ -99,7 +99,7 @@ canvas{display:block;width:100%;height:360px;background:rgba(255,255,255,.02);bo
   </section>
 </main>
 <script>
-const themeKey="g1m-theme",historyCacheKey="g1m-history-cache-v1";
+const themeKey="g1m-theme",historyCacheKey="g1m-history-cache-v2",maxTrendGapSeconds=45;
 let selectedRange=900,hist=[];
 const charts=["chartA","chartB","chartC","chartD"];
 const $=id=>document.getElementById(id);
@@ -113,7 +113,8 @@ function pickHashrate(s){return num(s.cgminer_estats_hashrate)||num(s.cgminer_ha
 function pickSpm(s){return num(s.shares_per_min)||num(s.accepted_per_min_avg)||num(s.accepted_per_min)||0}
 function sampleEpoch(s){const vals=[num(s.last_status_frame_epoch,0),num(s.last_result_epoch,0),isoEpoch(s.updated_at||""),isoEpoch(s.last_status_frame_time||""),isoEpoch(s.last_result_time||""),isoEpoch(s.sensor_updated_at||""),isoEpoch(s.last_valid_job_time||""),isoEpoch(s.last_share_time||""),isoEpoch(s.fan_rpm_updated_at||""),num(s.time,0)].filter(v=>v>0);return vals.length?Math.max(...vals):Math.floor(Date.now()/1000)}
 function lastAcceptEpoch(s){const direct=num(s.last_accept_epoch);if(direct>0)return direct;const iso=isoEpoch(s.last_accept_time||"");if(iso>0)return iso;const since=num(s.seconds_since_last_accept,-1);if(since>=0){const base=(num(s.time)>0?num(s.time):Math.floor(Date.now()/1000));return Math.max(0,Math.floor(base-since))}return 0}
-function mergeHistory(samples){if(!Array.isArray(samples))return;const map={};for(const p of hist)map[num(p.t)]=p;for(const p of samples){const t=num(p.t);if(t>0&&Number.isFinite(num(p.h))&&Number.isFinite(num(p.s)))map[t]={t:t,h:num(p.h),s:num(p.s),s1:num(p.s1),s5:num(p.s5),a:num(p.a),r:num(p.r),d:num(p.d),temp:num(p.temp),la:num(p.la),sla:num(p.sla)}}hist=Object.values(map).sort((a,b)=>a.t-b.t)}
+function validTrendSample(p){return p&&num(p.t)>0&&Number.isFinite(Number(p.h))&&Number.isFinite(Number(p.s))&&(num(p.h)>0||num(p.s)>0)}
+function mergeHistory(samples){if(!Array.isArray(samples))return;const map={};for(const p of hist)if(validTrendSample(p))map[num(p.t)]=p;for(const p of samples){const t=num(p.t);if(validTrendSample(p))map[t]={t:t,h:num(p.h),s:num(p.s),s1:num(p.s1),s5:num(p.s5),a:num(p.a),r:num(p.r),d:num(p.d),temp:num(p.temp),la:num(p.la),sla:num(p.sla)}}hist=Object.values(map).sort((a,b)=>a.t-b.t)}
 function mergeStatusSample(s){const t=sampleEpoch(s);const accepted=num(s.accepted)||sumObj(s.accepted_by_ddr);const rejected=num(s.rejected)||sumObj(s.rejected_by_ddr);const submitErrors=num(s.submit_error)||num(s.submit_errors)||sumObj(s.submit_errors_by_ddr);const dups=num(s.duplicates)||num(s.duplicate_result_frames)||sumObj(s.duplicates_by_ddr);const temp=num(s.fan_control_temp_c)||num(s.temp)||((s.board_temps_c&&s.board_temps_c[0])?num(s.board_temps_c[0]):0);mergeHistory([{t:t,h:pickHashrate(s),s:pickSpm(s),s1:num(s.accepted_per_min_1m),s5:num(s.accepted_per_min_5m),a:accepted,r:rejected+submitErrors,d:dups,temp:temp,la:lastAcceptEpoch(s),sla:num(s.seconds_since_last_accept)}]);saveHistoryCache()}
 function loadTheme(){const t=localStorage.getItem(themeKey)==="light"?"light":"dark";document.body.dataset.theme=t;$("themeToggle").textContent=t==="dark"?"Light Mode":"Dark Mode"}
 function setTheme(){const next=document.body.dataset.theme==="dark"?"light":"dark";localStorage.setItem(themeKey,next);loadTheme();drawAll()}
@@ -177,7 +178,7 @@ function visibleHistory(){
   const points=visible.length?visible:(Array.isArray(hist)&&hist.length?hist.slice(-1):[]);
   if(points.length){
     const first=points[0];
-    if(num(first.t)>start){
+    if(num(first.t)>start&&num(first.t)-start<=maxTrendGapSeconds){
       return [{t:start,h:num(first.h),s:num(first.s),s1:num(first.s1),s5:num(first.s5),a:num(first.a),r:num(first.r),d:num(first.d),temp:num(first.temp),sla:num(first.sla)}].concat(points);
     }
   }
@@ -239,11 +240,14 @@ function drawChart(id,series,labels){
   x.textAlign="left";
   activeSeries.forEach(s=>{
     x.strokeStyle=styles.getPropertyValue(s.colorVar).trim();x.lineWidth=2;x.beginPath();
-    let started=false;
+    let started=false,lastT=0;
     points.forEach(p=>{
       const px=pl+((num(p.t)-start)/selectedRange)*gw;
       const py=pt+gh-((num(p[s.key])-axis.min)/(axis.max-axis.min))*gh;
-      if(started)x.lineTo(px,py);else{x.moveTo(px,py);started=true}
+      const pointT=num(p.t);
+      if(!Number.isFinite(py))return;
+      if(!started||lastT<=0||pointT-lastT>maxTrendGapSeconds)x.moveTo(px,py);else x.lineTo(px,py);
+      started=true;lastT=pointT;
     });
     if(started)x.stroke();
   });

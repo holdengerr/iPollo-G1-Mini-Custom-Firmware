@@ -41,7 +41,7 @@ That gives users a clean download path without hiding how the image is built.
 
 Current public release target:
 
-- firmware version: `1.2.0`
+- firmware version: `1.2.1`
 - default login: `admin` / `admin`
 - default network mode: `DHCP`
 - RAM-backed miner history: up to `48h`
@@ -62,6 +62,10 @@ Bundled profiles:
 - optional debug UART readback mod for live Vddr, Vcore, and core reset count
 - on-device MCU firmware generator for voltage/frequency experiments
 - firmware upload/apply flow for external MCU artifacts
+- standalone multi-bus MCU firmware loader with post-load verification
+- bounded-backoff miner supervisor and expanded privacy-redacted support bundles
+- transaction-locked MCU/rail telemetry with validated DDR register-pair reads
+- restart-aware history graphs that do not plot startup gaps as zero performance
 
 ## Current Support Scope
 
@@ -93,7 +97,7 @@ The project benefits much more from a clean issue with evidence than from off-pl
 5. Find the miner on your LAN by DHCP lease.
 6. Open the dashboard, then log in to the Admin page with `admin` / `admin`.
 7. Change the password before wider deployment.
-8. Configure pool settings and confirm the miner is accepting shares on the safe profile.
+8. Configure your pool account/worker settings and confirm the miner is accepting shares on the safe profile.
 
 ## Performance Expectations
 

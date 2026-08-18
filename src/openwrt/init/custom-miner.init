@@ -11,8 +11,10 @@ LOG_FILE=/tmp/custom-miner.log
 STATS_FILE=/tmp/custom-miner-stats.json
 WORKDIR=/tmp/custom-miner-runs
 MINER_SCRIPT="${MINER_SCRIPT:-/usr/bin/custom-grin-miner.lua}"
+MINER_SUPERVISOR="${MINER_SUPERVISOR:-/usr/bin/g1m-miner-supervisor}"
 DDR_ACCOUNT_PATH="${DDR_ACCOUNT_PATH:-/root/custom-miner-ddr-accounting.json}"
-CUSTOM_MCU_LOADER_ARGS="${CUSTOM_MCU_LOADER_ARGS:---load --force-load --bus 0 --reset-delay-ms 200 --probe-window-ms 0 --reopen-after-reset --stock-write-compat --quiet}"
+MCU_DIAG_LOG="${MCU_DIAG_LOG:-/root/g1m-mcu-loader-last.log}"
+CUSTOM_MCU_LOADER_ARGS="${CUSTOM_MCU_LOADER_ARGS:---load --force-load --reset-delay-ms 200 --probe-window-ms 1000 --entry-retry-ms 1000 --reopen-after-reset --stock-write-compat --quiet}"
 
 cfg() { /usr/bin/g1m-config get "$1" "$2"; }
 
@@ -94,11 +96,24 @@ begin_boot_guard() {
 }
 
 mcu_init() {
+	local tmp rc status_rc
 	[ "${CUSTOM_MCU_INIT:-1}" = "1" ] || return 0
 	[ -x /usr/bin/custom-mcu-loader ] || { echo "missing /usr/bin/custom-mcu-loader"; return 1; }
-	/usr/bin/custom-mcu-loader $CUSTOM_MCU_LOADER_ARGS || return 1
-	/usr/bin/custom-mcu-loader --status || return 1
-	return 0
+	tmp=/tmp/g1m-mcu-loader.$$.log
+	: > "$tmp" || return 1
+	echo "mcu-init started_at=$(date -u +%FT%TZ) args=$CUSTOM_MCU_LOADER_ARGS" >> "$tmp"
+	/usr/bin/custom-mcu-loader $CUSTOM_MCU_LOADER_ARGS >> "$tmp" 2>&1
+	rc=$?
+	if [ "$rc" -eq 0 ]; then
+		/usr/bin/custom-mcu-loader --status >> "$tmp" 2>&1
+		status_rc=$?
+		[ "$status_rc" -eq 0 ] || rc=$status_rc
+	fi
+	echo "mcu-init finished_at=$(date -u +%FT%TZ) result=$rc" >> "$tmp"
+	cat "$tmp"
+	cp "$tmp" "$MCU_DIAG_LOG.tmp" 2>/dev/null && mv "$MCU_DIAG_LOG.tmp" "$MCU_DIAG_LOG"
+	rm -f "$tmp"
+	return "$rc"
 }
 
 start_debug_capture() {
@@ -144,12 +159,12 @@ preflight() {
 
 start() {
 	mkdir -p "$WORKDIR"
+	echo "starting $APP" > "$LOG_FILE"
 	/usr/bin/g1m-config ensure >/dev/null 2>&1 || true
 	begin_boot_guard
 	if [ -f /tmp/custom-grin-miner.lua ]; then
 		MINER_SCRIPT=/tmp/custom-grin-miner.lua
 	fi
-	echo "starting $APP" > "$LOG_FILE"
 	echo "script $MINER_SCRIPT" >> "$LOG_FILE"
 	rm -f "$STATS_FILE" "$STATS_FILE.tmp" "$DDR_ACCOUNT_PATH"
 	rm -f /etc/rc.d/S99cgminer /etc/rc.d/K10cgminer 2>/dev/null || true
@@ -161,6 +176,12 @@ start() {
 	preflight >> "$LOG_FILE" 2>&1 || {
 		echo "preflight failed; miner not started" >> "$LOG_FILE"
 		mark_failure "preflight-failed"
+		led_fault
+		return 1
+	}
+	[ -x "$MINER_SUPERVISOR" ] || {
+		echo "missing miner supervisor: $MINER_SUPERVISOR" >> "$LOG_FILE"
+		mark_failure "supervisor-missing"
 		led_fault
 		return 1
 	}
@@ -225,8 +246,8 @@ start() {
 			start-stop-daemon -S -m -p /var/run/g1-railmon.pid -b -x /usr/bin/g1-railmon -- --interval "$(cfg rail_telemetry_interval_seconds 30)" --output /tmp/g1-rail-telemetry.json >> "$LOG_FILE" 2>&1 || true
 		) >> "$LOG_FILE" 2>&1 &
 	fi
-	start-stop-daemon -S -p "$PID_FILE" -m -b -x /usr/bin/lua -- \
-		"$MINER_SCRIPT" 31536000 180 "$STATS_FILE" /dev/ttyS1 1800 0 0 0 1 1 0.614 1 30 >> "$LOG_FILE" 2>&1 || {
+	start-stop-daemon -S -p "$PID_FILE" -m -b -x "$MINER_SUPERVISOR" -- \
+		/usr/bin/lua "$MINER_SCRIPT" 31536000 180 "$STATS_FILE" /dev/ttyS1 1800 0 0 0 1 1 0.614 1 30 >> "$LOG_FILE" 2>&1 || {
 		mark_failure "miner-launch-failed"
 		led_fault
 		return 1

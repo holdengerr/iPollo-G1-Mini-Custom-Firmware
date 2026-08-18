@@ -348,6 +348,10 @@ stats = {
   mcu_ddr_source = "",
   mcu_ddr_last_update = "",
   mcu_ddr_error = "",
+  mcu_ddr_invalid_samples = 0,
+  mcu_ddr_last_invalid = "",
+  mcu_ddr_last_invalid_epoch = 0,
+  mcu_telemetry_errors = 0,
   mcu_ddr_samples = {},
   mcu_progress_counter = 0,
   mcu_progress_delta_per_poll = 0,
@@ -920,7 +924,7 @@ local ddr_account_fields = {
 local function ddr_key()
   if stats.mcu_ddr_raw_hex and stats.mcu_ddr_raw_hex ~= "" then return tostring(stats.mcu_ddr_raw_hex) end
   if tonumber(stats.mcu_ddr_raw or 0) and tonumber(stats.mcu_ddr_raw or 0) > 0 then
-    return string.format("0x%02x", tonumber(stats.mcu_ddr_raw))
+    return hex_u32(stats.mcu_ddr_raw)
   end
   return "unknown"
 end
@@ -1071,6 +1075,9 @@ end
 
 local last_mcu_poll_epoch = 0
 local last_mcu_progress_counter = nil
+local DDR_RAW_MIN = 0x78
+local DDR_RAW_MAX = 0xb9
+local DDR_PAIR_ATTEMPTS = 3
 
 local function parse_mcu_read_value(raw)
   local bus, reg, value = tostring(raw or ""):match("bus=(%d+)%s+reg=0x(%x+)%s+value=0x(%x+)")
@@ -1084,6 +1091,44 @@ local function read_mcu_register(reg_hex)
   local raw = cmd_output(shell_quote(mcu_read_helper) .. " " .. tostring(reg_hex) .. " 2>&1")
   local value = parse_mcu_read_value(raw)
   return value, raw
+end
+
+local function parse_mcu_read_pair(raw, first_reg, second_reg)
+  local first, second
+  for bus, reg, value in tostring(raw or ""):gmatch("bus=(%d+)%s+reg=0x(%x+)%s+value=0x(%x+)") do
+    local parsed_reg = tonumber(reg, 16)
+    local parsed_value = tonumber(value, 16)
+    if parsed_reg == first_reg then first = parsed_value end
+    if parsed_reg == second_reg then second = parsed_value end
+  end
+  if first == nil or second == nil then return nil, nil end
+  return math.floor(first), math.floor(second)
+end
+
+local function validate_ddr_pair(ddr_raw, derived_raw)
+  if ddr_raw == nil or derived_raw == nil then return false, "missing_pair" end
+  if ddr_raw < DDR_RAW_MIN or ddr_raw > DDR_RAW_MAX then
+    return false, "raw_out_of_range raw=" .. hex_u32(ddr_raw)
+  end
+  local expected = math.floor(ddr_raw * 0x12 / 10)
+  if derived_raw ~= expected then
+    return false, "pair_mismatch raw=" .. hex_u32(ddr_raw) ..
+      " derived=" .. hex_u32(derived_raw) .. " expected=" .. hex_u32(expected)
+  end
+  return true, ""
+end
+
+local function read_mcu_ddr_pair()
+  local failures = {}
+  for attempt = 1, DDR_PAIR_ATTEMPTS do
+    local output = cmd_output(shell_quote(mcu_read_helper) ..
+      " --pair 0x40000108 0x40000120 2>&1")
+    local ddr_raw, derived_raw = parse_mcu_read_pair(output, 0x40000108, 0x40000120)
+    local valid, reason = validate_ddr_pair(ddr_raw, derived_raw)
+    if valid then return ddr_raw, derived_raw, "" end
+    failures[#failures + 1] = "attempt=" .. attempt .. " " .. reason .. " output=[" .. tostring(output) .. "]"
+  end
+  return nil, nil, table.concat(failures, "; ")
 end
 
 local function poll_mcu_governor(force)
@@ -1104,17 +1149,18 @@ local function poll_mcu_governor(force)
   end
 
   local errors = {}
-  local ddr_raw, raw_main = read_mcu_register("0x40000108")
-  local derived_raw, raw_derived = read_mcu_register("0x40000120")
+  local ddr_raw, derived_raw, pair_error = read_mcu_ddr_pair()
 
-  if not ddr_raw then errors[#errors + 1] = "0x40000108=[" .. raw_main .. "]" end
-  if not derived_raw then errors[#errors + 1] = "0x40000120=[" .. raw_derived .. "]" end
+  if not ddr_raw or not derived_raw then
+    stats.mcu_ddr_invalid_samples = stats.mcu_ddr_invalid_samples + 1
+    stats.mcu_ddr_last_invalid = pair_error
+    stats.mcu_ddr_last_invalid_epoch = os.time()
+    errors[#errors + 1] = "ddr_pair=[" .. pair_error .. "]"
+  end
 
   if ddr_raw and derived_raw then
-    ddr_raw = math.floor(tonumber(ddr_raw) or 0)
-    derived_raw = math.floor(tonumber(derived_raw) or 0)
     stats.mcu_ddr_raw = ddr_raw
-    stats.mcu_ddr_raw_hex = string.format("0x%02x", ddr_raw)
+    stats.mcu_ddr_raw_hex = hex_u32(ddr_raw)
     stats.mcu_ddr_effective = ddr_raw * 12
     stats.mcu_ddr_effective_mhz = stats.mcu_ddr_effective
     stats.mcu_ddr_derived_raw = derived_raw
@@ -1131,7 +1177,7 @@ local function poll_mcu_governor(force)
       derived_hex = stats.mcu_ddr_derived_hex,
     }, DIAG_DDR_SAMPLE_LIMIT)
   else
-    stats.mcu_ddr_error = "read_failed main=[" .. raw_main .. "] derived=[" .. raw_derived .. "]"
+    stats.mcu_ddr_error = "invalid_pair " .. pair_error
   end
 
   if mcu_poll_mode == "ddr" then
@@ -1274,7 +1320,14 @@ local function write_stats(status)
   if status then stats.status = status end
   local now = os.time()
   poll_fan_tach()
-  if mcu_governor_poll_enabled then poll_mcu_governor(false) end
+  if mcu_governor_poll_enabled then
+    local ok, err = pcall(poll_mcu_governor, false)
+    if not ok then
+      stats.mcu_telemetry_errors = stats.mcu_telemetry_errors + 1
+      stats.mcu_ddr_error = "telemetry_exception " .. tostring(err)
+      stats.mcu_governor_error = stats.mcu_ddr_error
+    end
+  end
   ddr_update_residency()
   ddr_account_resets_if_changed()
   ddr_compute_metrics()

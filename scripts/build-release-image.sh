@@ -18,9 +18,17 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${WORKSPACE_ROOT:-$(cd "$REPO_ROOT/.." && pwd)}"
 OUT="$ROOT/openwrt-test"
 SYNC_ROOT="$ROOT/work/release-sync"
-RELEASE_VERSION="${RELEASE_VERSION:-1.2.0}"
-MINER_VERSION="${MINER_VERSION:-G1M-1.2.0}"
+RELEASE_VERSION="${RELEASE_VERSION:-1.2.1}"
+MINER_VERSION="${MINER_VERSION:-G1M-1.2.1}"
 COMPAT_TAG="${COMPAT_TAG:-stock-host-h3-mini-g22}"
+DEFAULT_NETWORK_MODE="${DEFAULT_NETWORK_MODE:-dhcp}"
+DEFAULT_NETWORK_IPADDR="${DEFAULT_NETWORK_IPADDR:-192.168.1.113}"
+DEFAULT_NETWORK_NETMASK="${DEFAULT_NETWORK_NETMASK:-255.255.255.0}"
+DEFAULT_NETWORK_GATEWAY="${DEFAULT_NETWORK_GATEWAY:-192.168.1.1}"
+DEFAULT_NETWORK_DNS="${DEFAULT_NETWORK_DNS:-192.168.1.1}"
+DEFAULT_POOL_URL="${DEFAULT_POOL_URL:-stratum+tcp://grin.2miners.com:3030}"
+DEFAULT_POOL_USER="${DEFAULT_POOL_USER:-}"
+DEFAULT_POOL_PASSWORD="${DEFAULT_POOL_PASSWORD:-x}"
 RELEASE_BASENAME="G1M-${RELEASE_VERSION}"
 STOCK_IMG="$ROOT/firmware-images/iPolloG1-TFcard-sysupgrade-squashfs-firmware.img"
 STOCK_SQFS="$ROOT/firmware-images/partitions/root_squashfs.img"
@@ -31,6 +39,14 @@ IMG="$OUT/${RELEASE_BASENAME}.img"
 GZ="$OUT/${RELEASE_BASENAME}.img.gz"
 REPORT="$ROOT/outputs/${RELEASE_BASENAME}.md"
 RELEASE_DIR="$ROOT/outputs/releases/$RELEASE_VERSION"
+ARM_CC="${ARM_CC:-$ROOT/tools/arm-gnu/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-linux-gnueabihf/bin/arm-none-linux-gnueabihf-gcc}"
+NATIVE_BUILD_DIR="$REPO_ROOT/dist/native"
+
+case "$DEFAULT_NETWORK_MODE" in
+	dhcp) NETWORK_DISPLAY=dhcp ;;
+	static) NETWORK_DISPLAY="$DEFAULT_NETWORK_IPADDR" ;;
+	*) echo "DEFAULT_NETWORK_MODE must be dhcp or static" >&2; exit 1 ;;
+esac
 
 pick_live() {
 	local live_path="$1"
@@ -42,20 +58,20 @@ pick_live() {
 	fi
 }
 
-LIVE_CUSTOM_MINER_STATUS="$(pick_live "$SYNC_ROOT/usr-bin/custom-miner-status" "$REPO_ROOT/src/openwrt/bin/v028-custom-miner-status")"
-LIVE_G1M_DEBUG_READBACK="$(pick_live "$SYNC_ROOT/usr-bin/g1m-debug-readback" "$REPO_ROOT/src/openwrt/bin/v028-g1m-debug-readback.sh")"
-LIVE_G1M_HISTORY="$(pick_live "$SYNC_ROOT/usr-bin/g1m-history" "$REPO_ROOT/src/openwrt/bin/v028-g1m-history.sh")"
-LIVE_G1M_APPLY_PROFILE="$(pick_live "$SYNC_ROOT/usr-bin/g1m-apply-profile" "$REPO_ROOT/src/openwrt/bin/v028-g1m-apply-profile.sh")"
-LIVE_G1M_GENERATE_FIRMWARE="$(pick_live "$SYNC_ROOT/usr-bin/g1m-generate-firmware" "$REPO_ROOT/src/openwrt/bin/v028-g1m-generate-firmware.lua")"
-LIVE_G1M_SUPPORT_BUNDLE="$(pick_live "$SYNC_ROOT/usr-bin/g1m-support-bundle" "$REPO_ROOT/src/openwrt/bin/v028-g1m-support-bundle.sh")"
-LIVE_CUSTOM_MINER_INIT="$(pick_live "$SYNC_ROOT/init/custom-miner" "$REPO_ROOT/src/openwrt/init/custom-miner.init")"
-LIVE_CUSTOM_MINER_STATUS_CGI="$(pick_live "$SYNC_ROOT/cgi-bin/custom-miner-status" "$REPO_ROOT/src/openwrt/cgi/custom-miner-status")"
-LIVE_CUSTOM_MINER_HISTORY_CGI="$(pick_live "$SYNC_ROOT/cgi-bin/custom-miner-history" "$REPO_ROOT/src/openwrt/cgi/custom-miner-history")"
-LIVE_G1_ADMIN_CGI="$(pick_live "$SYNC_ROOT/cgi-bin/g1-admin" "$REPO_ROOT/src/openwrt/cgi/g1-admin")"
-LIVE_INDEX_HTML="$(pick_live "$SYNC_ROOT/index.html" "$REPO_ROOT/src/web/index.html")"
-LIVE_METRICS_HTML="$(pick_live "$SYNC_ROOT/metrics.html" "$REPO_ROOT/src/web/metrics.html")"
-LIVE_ADMIN_HTML="$(pick_live "$SYNC_ROOT/admin.html" "$REPO_ROOT/src/web/admin.html")"
-LIVE_LOGIN_HTML="$(pick_live "$SYNC_ROOT/login.html" "$REPO_ROOT/src/web/login.html")"
+LIVE_CUSTOM_MINER_STATUS="$(pick_live "$REPO_ROOT/src/openwrt/bin/v028-custom-miner-status" "$SYNC_ROOT/usr-bin/custom-miner-status")"
+LIVE_G1M_DEBUG_READBACK="$(pick_live "$REPO_ROOT/src/openwrt/bin/v028-g1m-debug-readback.sh" "$SYNC_ROOT/usr-bin/g1m-debug-readback")"
+LIVE_G1M_HISTORY="$(pick_live "$REPO_ROOT/src/openwrt/bin/v028-g1m-history.sh" "$SYNC_ROOT/usr-bin/g1m-history")"
+LIVE_G1M_APPLY_PROFILE="$(pick_live "$REPO_ROOT/src/openwrt/bin/v028-g1m-apply-profile.sh" "$SYNC_ROOT/usr-bin/g1m-apply-profile")"
+LIVE_G1M_GENERATE_FIRMWARE="$(pick_live "$REPO_ROOT/src/openwrt/bin/v028-g1m-generate-firmware.lua" "$SYNC_ROOT/usr-bin/g1m-generate-firmware")"
+LIVE_G1M_SUPPORT_BUNDLE="$(pick_live "$REPO_ROOT/src/openwrt/bin/v028-g1m-support-bundle.sh" "$SYNC_ROOT/usr-bin/g1m-support-bundle")"
+LIVE_CUSTOM_MINER_INIT="$(pick_live "$REPO_ROOT/src/openwrt/init/custom-miner.init" "$SYNC_ROOT/init/custom-miner")"
+LIVE_CUSTOM_MINER_STATUS_CGI="$(pick_live "$REPO_ROOT/src/openwrt/cgi/custom-miner-status" "$SYNC_ROOT/cgi-bin/custom-miner-status")"
+LIVE_CUSTOM_MINER_HISTORY_CGI="$(pick_live "$REPO_ROOT/src/openwrt/cgi/custom-miner-history" "$SYNC_ROOT/cgi-bin/custom-miner-history")"
+LIVE_G1_ADMIN_CGI="$(pick_live "$REPO_ROOT/src/openwrt/cgi/g1-admin" "$SYNC_ROOT/cgi-bin/g1-admin")"
+LIVE_INDEX_HTML="$(pick_live "$REPO_ROOT/src/web/index.html" "$SYNC_ROOT/index.html")"
+LIVE_METRICS_HTML="$(pick_live "$REPO_ROOT/src/web/metrics.html" "$SYNC_ROOT/metrics.html")"
+LIVE_ADMIN_HTML="$(pick_live "$REPO_ROOT/src/web/admin.html" "$SYNC_ROOT/admin.html")"
+LIVE_LOGIN_HTML="$(pick_live "$REPO_ROOT/src/web/login.html" "$SYNC_ROOT/login.html")"
 
 normalize_text_file() {
 	local target="$1"
@@ -63,6 +79,18 @@ normalize_text_file() {
 	sed -i '1s/^\xEF\xBB\xBF//' "$target"
 	sed -i 's/\r$//' "$target"
 }
+
+[ -x "$ARM_CC" ] || { echo "missing ARM compiler: $ARM_CC" >&2; exit 1; }
+mkdir -p "$NATIVE_BUILD_DIR"
+"$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
+	-o "$NATIVE_BUILD_DIR/custom-mcu-loader" \
+	"$REPO_ROOT/src/miner/native/custom-mcu-loader.c"
+"$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
+	-o "$NATIVE_BUILD_DIR/custom-mcu-read" \
+	"$REPO_ROOT/src/miner/native/custom-mcu-read.c"
+"$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
+	-o "$NATIVE_BUILD_DIR/g1-railmon" \
+	"$REPO_ROOT/src/miner/native/g1-railmon.c"
 
 rm -rf "$WORK"
 unsquashfs -q -d "$WORK" "$STOCK_SQFS" || true
@@ -80,10 +108,11 @@ rm -f usr/lib/lua/luci/view/microcomputer/cgminerapi.htm usr/lib/lua/luci/view/m
 cat > etc/g1m-version <<EOF
 $MINER_VERSION
 base=stock-vendor-rootfs
-ip=192.168.1.113
+network=$DEFAULT_NETWORK_MODE
+ip=$NETWORK_DISPLAY
 miner_autostart=custom
 mcu_init=custom-mcu-loader
-miner_base=G1M-v022-livepatch
+miner_base=${MINER_VERSION}-supervised
 profile=ddr9c-isl-vddr1300-vcore1080-bridge-telemetry
 rail_telemetry=mcu-bridge-pmbus-readonly
 duplicate_control=adjacent-tail-quarantine
@@ -99,8 +128,21 @@ config 'interface' 'loopback'
 config 'interface' 'lan'
 	option 'ifname' 'eth0'
 	option 'type' 'bridge'
+EOF
+
+if [ "$DEFAULT_NETWORK_MODE" = "dhcp" ]; then
+	cat >> etc/config/network <<'EOF'
 	option 'proto' 'dhcp'
 EOF
+else
+	cat >> etc/config/network <<EOF
+	option 'proto' 'static'
+	option 'ipaddr' '$DEFAULT_NETWORK_IPADDR'
+	option 'netmask' '$DEFAULT_NETWORK_NETMASK'
+	option 'gateway' '$DEFAULT_NETWORK_GATEWAY'
+	option 'dns' '$DEFAULT_NETWORK_DNS'
+EOF
+fi
 
 cat > etc/config/dropbear <<'EOF'
 config dropbear
@@ -111,12 +153,12 @@ config dropbear
 	option MaxAuthTries '10'
 EOF
 
-cat > etc/config/g1m <<'EOF'
+cat > etc/config/g1m <<EOF
 config miner 'core'
 	option pool_coin 'grin'
-	option grin_pool_url 'stratum+tcp://grin.2miners.com:3030'
-	option grin_pool_user 'grin15xpsf0sdst6zncmq7vs099egmdln92qnc6v6nwmv5hse2j0ur8aq8kpf33.g1m113'
-	option grin_pool_password 'x'
+	option grin_pool_url '$DEFAULT_POOL_URL'
+	option grin_pool_user '$DEFAULT_POOL_USER'
+	option grin_pool_password '$DEFAULT_POOL_PASSWORD'
 	option active_profile_id 'stable-1872-v1080'
 	option active_profile_label 'Stable 1872 MHz / Vddr 1300 / Vcore 1080'
 	option active_profile_class 'safe'
@@ -139,12 +181,19 @@ config miner 'core'
 	option boot_health_max_attempts '3'
 	option support_bundle_enabled '1'
 	option migrated_from_cgminer '1'
-	option network_mode 'dhcp'
-	option network_ipaddr '192.168.1.113'
-	option network_netmask '255.255.255.0'
-	option network_gateway '192.168.1.1'
-	option network_dns '192.168.1.1'
+	option network_mode '$DEFAULT_NETWORK_MODE'
+	option network_ipaddr '$DEFAULT_NETWORK_IPADDR'
+	option network_netmask '$DEFAULT_NETWORK_NETMASK'
+	option network_gateway '$DEFAULT_NETWORK_GATEWAY'
+	option network_dns '$DEFAULT_NETWORK_DNS'
 EOF
+
+if [ "$DEFAULT_NETWORK_MODE" = "dhcp" ]; then
+	grep -q "option 'proto' 'dhcp'" etc/config/network || {
+		echo "release image lost its DHCP default" >&2
+		exit 1
+	}
+fi
 
 cat > etc/config/system <<'EOF'
 config system
@@ -168,23 +217,24 @@ mkdir -p root/.ssh etc/dropbear tmp
 install -m 0600 "$OUT/keys/g1mini_openwrt_ed25519.pub" root/.ssh/authorized_keys
 install -m 0600 "$OUT/keys/g1mini_openwrt_ed25519.pub" etc/dropbear/authorized_keys
 
-install -m 0755 "$ROOT/Custom Miner/work/custom-grin-miner-live-v028.lua" usr/bin/custom-grin-miner.lua
+install -m 0755 "$REPO_ROOT/src/miner/custom-grin-miner.lua" usr/bin/custom-grin-miner.lua
 install -m 0755 "$SRC_OWRT/usr/bin/custom-fantach" usr/bin/custom-fantach
-install -m 0755 "$SRC_OWRT/usr/bin/custom-mcu-read" usr/bin/custom-mcu-read
-install -m 0755 "$ROOT/Custom Miner/outputs/bin/custom-mcu-loader" usr/bin/custom-mcu-loader
+install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-read" usr/bin/custom-mcu-read
+install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-loader" usr/bin/custom-mcu-loader
 install -m 0755 "$SRC_OWRT/usr/bin/custom-pwmctl" usr/bin/custom-pwmctl
 install -m 0755 "$SRC_OWRT/usr/bin/custom-serialctl" usr/bin/custom-serialctl
 install -m 0755 "$SRC_OWRT/usr/bin/custom-miner-bootcheck" usr/bin/custom-miner-bootcheck
 install -m 0755 "$LIVE_CUSTOM_MINER_STATUS" usr/bin/custom-miner-status
 install -m 0755 "$SRC_OWRT/usr/bin/g1-debug" usr/bin/g1-debug
 install -m 0755 "$SRC_OWRT/usr/bin/g1-perf-setup" usr/bin/g1-perf-setup
-install -m 0755 "$ROOT/Custom Miner/outputs/bin/g1-railmon" usr/bin/g1-railmon
+install -m 0755 "$NATIVE_BUILD_DIR/g1-railmon" usr/bin/g1-railmon
 install -m 0755 "$OUT/v028-g1m-config.sh" usr/bin/g1m-config
 install -m 0755 "$OUT/v028-g1m-policy.sh" usr/bin/g1m-policy
 install -m 0755 "$OUT/v028-g1m-debug-capture.sh" usr/bin/g1m-debug-capture
 install -m 0755 "$LIVE_G1M_DEBUG_READBACK" usr/bin/g1m-debug-readback
 install -m 0755 "$LIVE_G1M_GENERATE_FIRMWARE" usr/bin/g1m-generate-firmware
 install -m 0755 "$LIVE_G1M_SUPPORT_BUNDLE" usr/bin/g1m-support-bundle
+install -m 0755 "$REPO_ROOT/src/openwrt/bin/g1m-miner-supervisor" usr/bin/g1m-miner-supervisor
 install -m 0755 "$LIVE_G1M_HISTORY" usr/bin/g1m-history
 install -m 0755 "$LIVE_G1M_APPLY_PROFILE" usr/bin/g1m-apply-profile
 install -m 0755 "$OUT/v028-g1m-boot-health.sh" usr/bin/g1m-boot-health
@@ -197,6 +247,7 @@ normalize_text_file usr/bin/custom-miner-status
 normalize_text_file usr/bin/g1m-debug-readback
 normalize_text_file usr/bin/g1m-generate-firmware
 normalize_text_file usr/bin/g1m-support-bundle
+normalize_text_file usr/bin/g1m-miner-supervisor
 normalize_text_file usr/bin/g1m-history
 normalize_text_file usr/bin/g1m-apply-profile
 normalize_text_file etc/init.d/custom-miner
@@ -387,7 +438,7 @@ cat > etc/g1m-release.json <<EOF
 }
 EOF
 sed -i "s/__BUILD_DATE_UTC__/$(date -u '+%Y-%m-%dT%H:%M:%SZ')/" etc/g1m-release.json
-sed -i "s/__GIT_COMMIT__/$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)/" etc/g1m-release.json
+sed -i "s/__GIT_COMMIT__/$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)/" etc/g1m-release.json
 cat > www/custom-miner-profile.json <<EOF
 {
   "profile": "ddr9c-isl-vddr1300-vcore1080-bridge-telemetry",
@@ -537,6 +588,7 @@ Built: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
 - Custom miner and debug helpers installed.
 - Proper custom dashboard installed at \`/\` with cgminer-style hashrate, lifetime/5m/1m shares/min, temperature, fan RPM, rejected percentage, elapsed time, and live trend graph.
 - Dashboard graph includes 15m/30m/1h/6h/24h windows, 48h on-miner history, and range-focused vertical scaling.
+- Trend rendering discards startup-only zero samples, breaks lines across restart gaps, and resets incompatible browser history caches.
 - Dashboard replaces per-fan RPM cards with operator activity telemetry: valid-job age, work-refresh age, result-frame age, rail monitor state, and cooling target.
 - Dashboard health panel is simplified to end-user summaries: overall status, share path, UART link, controller state, and fault reason.
 - Fan auto-control defaults to on: target \`65C\`, minimum \`50%\`, hard limit \`70C\`.
@@ -555,9 +607,13 @@ Built: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
 - Custom miner records CRC diagnostic counters: embedded-header candidates, invalid CRC candidates, unknown command candidates, short-buffer candidates, discarded bytes, and early/mid/tail embedded-header buckets.
 - Custom miner uses a 30 ms default inter-work-frame delay to reduce UART/ASIC burst pressure.
 - Custom miner suppresses stale pool submits before they hit stratum when a result belongs to an old reconnect generation, exceeds the submit-age limit, or trails the current pool job beyond the grace window.
-- This release is built from the miner currently running on the device: the preserved \`G1M-v022-livepatch\` Lua core with the current delayed-railmon service wrapper.
+- The custom Lua controller and standalone MCU loader were qualified together for more than eight hours on hardware before release.
 - This release keeps the stable default miner startup on \`lane_mode=1\`; the v020 all-lane trial showed the result lane byte tracks the work nonce F4 byte rather than a separate usable work lane.
-- This release force-loads the MCU firmware on bus 0 at miner start so a restart recovers UART status/result traffic after failed lane experiments.
+- MCU startup now tries buses 0 through 2 with their matching reset paths instead of forcing bus 0, improving compatibility across G1 Mini board batches.
+- MCU startup keeps a concise persistent per-bus diagnostic log and uses bounded post-reset probe and entry-write retries.
+- The Lua miner runs under a bounded-backoff supervisor so unexpected process exits no longer leave the dashboard permanently stopped.
+- Support bundles include MCU route/reset diagnostics, mount state, network state, service logs, and privacy-redacted pool fields.
+- MCU register reads and rail telemetry now share one cross-process transaction lock; DDR raw/companion pairs are read atomically, range-checked, retried, and isolated from the mining loop on error.
 - This release records additional adjacent-duplicate phase telemetry so repeated result frames can be separated into before-submit, after-submit, after-reject, and rollover-driven buckets.
 - This release adds a short stock-tail quarantine for repeated adjacent duplicate result frames so known repeats stop provoking result-refresh churn while accepted shares are still flowing.
 - This release only allows adjacent-duplicate refreshes after a real accept drought, instead of refreshing purely on duplicate count.
@@ -568,17 +624,19 @@ Built: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
 - Stock \`factest\` autostart is intentionally enabled in this release image because the goal is to update internal SPI-NOR from SD.
 - Stock \`cgminer\`, \`cgminer-api\`, \`cgminer-monitor\`, and \`appmonitor\` binaries are removed from the rootfs.
 - Pool, fan, telemetry, and profile settings now live in dedicated \`/etc/config/g1m\`; vendor \`cgminer.default\` is no longer the primary runtime config store.
+- Public release images default to DHCP and advertise hostname \`g1m-110\`; static addressing remains an explicit custom-build/admin setting.
 - Admin login defaults to \`admin/admin\` and stays authenticated by browser cookie session.
 - Default route is corrected to \`br-lan\` after boot; the extra \`eth0\` address is removed.
-- Pool is baked to \`stratum+tcp://grin.2miners.com:3030\` with worker \`grin15xpsf0sdst6zncmq7vs099egmdln92qnc6v6nwmv5hse2j0ur8aq8kpf33.g1m113\`.
+- The default pool endpoint is prefilled, but the worker/account field is blank; each operator must configure their own pool identity before mining starts.
 - OpenWrt 25.12 is not promoted to this mining image because the modern stack still needs ASIC UART/mining validation before it can be considered production-safe.
 
 ## First Checks
 
 \`\`\`powershell
-ping 192.168.1.113
-ssh root@192.168.1.113
-curl.exe -sS "http://192.168.1.113/cgi-bin/g1-debug?token=g1mini-debug-113&cmd=bootcheck"
+# Find g1m-110 in your router's DHCP lease list, then substitute its address below.
+ping <assigned-ip>
+ssh root@<assigned-ip>
+curl.exe -sS "http://<assigned-ip>/cgi-bin/g1-debug?token=g1mini-debug-113&cmd=bootcheck"
 \`\`\`
 EOF
 
@@ -596,8 +654,9 @@ cat > "$RELEASE_DIR/manifest.json" <<EOF
   "version": "$RELEASE_VERSION",
   "miner_version": "$MINER_VERSION",
   "compatibility_tag": "$COMPAT_TAG",
+  "default_network_mode": "$DEFAULT_NETWORK_MODE",
   "build_date_utc": "$(date -u '+%Y-%m-%dT%H:%M:%SZ')",
-  "git_commit": "$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)",
+  "git_commit": "$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)",
   "artifacts": [
     {"name":"${RELEASE_BASENAME}-rootfs.squashfs","sha256":"$ROOTFS_HASH","size":$ROOTFS_SIZE},
     {"name":"${RELEASE_BASENAME}.img","sha256":"$IMG_HASH","size":$IMG_SIZE},

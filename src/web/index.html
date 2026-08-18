@@ -348,8 +348,8 @@ canvas{
   </div>
 </main>
 <script>
-const themeKey="g1m-theme",historyCacheKey="g1m-history-cache-v1";
-const sampleSeconds=10,maxStoredSeconds=172800,inputPowerCalibration=1.335;
+const themeKey="g1m-theme",historyCacheKey="g1m-history-cache-v2";
+const sampleSeconds=10,maxTrendGapSeconds=45,maxStoredSeconds=172800,inputPowerCalibration=1.335;
 let selectedRange=900,profileInfo={},railInfo={},inputPowerEma=null,inputPowerEpoch=0,statusEpoch=0,hist=[],clientLastAcceptEpoch=0,clientAcceptedCount=0;
 
 const $=id=>document.getElementById(id);
@@ -403,8 +403,9 @@ function niceAxis(arr,targetTicks=4){if(!arr.length)return{min:0,max:1,step:0.25
 function axisDigits(step){const abs=Math.abs(step);if(abs<0.01)return 3;if(abs<0.1)return 3;if(abs<1)return 2;if(abs<10)return 1;return 0}
 function ago(sec){sec=num(sec,-1);if(sec<0)return"--";sec=Math.max(0,Math.floor(sec));if(sec<60)return sec+"s ago";const m=Math.floor(sec/60);if(m<60)return m+"m ago";return Math.floor(m/60)+"h ago"}
 function ageFromFields(s,epochKeys,isoKeys,sinceKeys){for(const k of epochKeys){const v=num(s[k],0);if(v>0)return rel(v)}for(const k of isoKeys){const v=isoEpoch(s[k]||"");if(v>0)return rel(v)}for(const k of sinceKeys){const v=num(s[k],-1);if(v>=0)return ago(v)}return"--"}
-function trimHist(){const cutoff=(statusEpoch||Date.now()/1000)-maxStoredSeconds;hist=hist.filter(p=>num(p.t)>cutoff&&hasNum(p.h)&&hasNum(p.s)).slice(-Math.ceil(maxStoredSeconds/sampleSeconds)-16)}
-function mergeHistory(samples){if(!Array.isArray(samples))return;const map={};for(const p of hist)map[num(p.t)]=p;for(const p of samples){const t=num(p.t);if(t>0&&hasNum(p.h)&&hasNum(p.s))map[t]={t:t,h:num(p.h),s:num(p.s),s1:num(p.s1),s5:num(p.s5),a:num(p.a),r:num(p.r),d:num(p.d),temp:num(p.temp),la:num(p.la),sla:num(p.sla)}}hist=Object.values(map).sort((a,b)=>a.t-b.t);trimHist();window.__g1m_history_tail=hist.slice(-8)}
+function validTrendSample(p){return p&&num(p.t)>0&&hasNum(p.h)&&hasNum(p.s)&&(num(p.h)>0||num(p.s)>0)}
+function trimHist(){const cutoff=(statusEpoch||Date.now()/1000)-maxStoredSeconds;hist=hist.filter(p=>num(p.t)>cutoff&&validTrendSample(p)).slice(-Math.ceil(maxStoredSeconds/sampleSeconds)-16)}
+function mergeHistory(samples){if(!Array.isArray(samples))return;const map={};for(const p of hist)if(validTrendSample(p))map[num(p.t)]=p;for(const p of samples){const t=num(p.t);if(validTrendSample(p))map[t]={t:t,h:num(p.h),s:num(p.s),s1:num(p.s1),s5:num(p.s5),a:num(p.a),r:num(p.r),d:num(p.d),temp:num(p.temp),la:num(p.la),sla:num(p.sla)}}hist=Object.values(map).sort((a,b)=>a.t-b.t);trimHist();window.__g1m_history_tail=hist.slice(-8)}
 function saveHistoryCache(){try{localStorage.setItem(historyCacheKey,JSON.stringify(hist.slice(-Math.ceil(maxStoredSeconds/sampleSeconds)-16)))}catch(e){}}
 function loadHistoryCache(){try{const raw=localStorage.getItem(historyCacheKey);if(raw)mergeHistory(JSON.parse(raw))}catch(e){}}
 function sampleEpoch(s){
@@ -468,7 +469,7 @@ function draw(){
   const plotPoints=points.slice();
   if(plotPoints.length){
     const first=plotPoints[0];
-    if(first.t>start){
+    if(first.t>start&&first.t-start<=maxTrendGapSeconds){
       plotPoints.unshift({t:start,h:first.h,s:first.s,s1:first.s1,s5:first.s5,a:first.a,r:first.r,d:first.d,temp:first.temp,la:first.la,sla:first.sla});
     }
   }
@@ -503,13 +504,15 @@ function draw(){
   x.textAlign="left";
   function linePlot(key,ax,color){
     x.strokeStyle=color;x.lineWidth=2.2;x.beginPath();
-    let started=false;
+    let started=false,lastT=0;
     plotPoints.forEach(p=>{
       const px=pl+((p.t-start)/selectedRange)*gw;
       const py=pt+gh-((p[key]-ax.min)/(ax.max-ax.min))*gh;
-      if(started)x.lineTo(px,py);else{x.moveTo(px,py);started=true}
+      if(!Number.isFinite(py))return;
+      if(!started||lastT<=0||p.t-lastT>maxTrendGapSeconds)x.moveTo(px,py);else x.lineTo(px,py);
+      started=true;lastT=p.t;
     });
-    x.stroke();
+    if(started)x.stroke();
   }
   linePlot("h",hAxis,hashColor);
   linePlot("s",sAxis,shareColor);
