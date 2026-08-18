@@ -1,0 +1,28 @@
+{
+  "version": "1.2.1",
+  "channel": "public",
+  "source_commit": "907462c",
+  "artifact_name": "G1M-1.2.1.img.gz",
+  "artifact_type": "release-image",
+  "checksum_sha256": "a5a4e4cc9521e5847a22e304cc88b25c470c74644e459c6ab1c747bbd025f3b0",
+  "default_network_mode": "dhcp",
+  "default_pool_worker": "not-configured",
+  "profiles": {
+    "safe": {
+      "ddr_mhz": 1872,
+      "vddr_mv": 1300,
+      "vcore_mv": 1080
+    },
+    "balanced": {
+      "ddr_mhz": 2004,
+      "vddr_mv": 1300,
+      "vcore_mv": 1080
+    },
+    "experimental": {
+      "ddr_mhz": 2100,
+      "vddr_mv": 1480,
+      "vcore_mv": 1060
+    }
+  },
+  "download_location": "github-releases"
+}
