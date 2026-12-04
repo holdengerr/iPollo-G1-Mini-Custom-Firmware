@@ -1,0 +1,12 @@
+{
+  "schema": "g1mini-hour-v8-clock-reassert-source-v1",
+  "external_hour_builder_sha256": "37a8f431960a235381821423377c2fa2ab1f8ff6af69359d72d1e7b10ed8c4cf",
+  "external_hour_init_source_sha256": "8132c35800caef5f726de371627d9654522cfde693456629f4723f1ad17a7a14",
+  "external_hour_app_sha256": "1941ad3ff204b35d065d8fb2c1aba6135dd9185d5b675d60d8158a2c0327b972",
+  "external_stock_loader_sha256": "edfd117fc98657d869a1ef9c44c7657d7677cbc1baa6ec41653179c835a55ab1",
+  "source_sha256": "4016c7c2f6c325cbee37cc01c04646f21230eac80eff4a0b1d18ca557710ab70",
+  "candidate_app_sha256": "1b04ee14bdbbdb4dad93faf1f505c1a589bb8c0ab3271515c0ad2972d48e6359",
+  "candidate_crc_quartet": ["ad029daa", "2ec733c1", "5f3eb671", "fe5b9c7a"],
+  "candidate_code_end": "0x199a0",
+  "candidate_session_end": "0x4664"
+}
