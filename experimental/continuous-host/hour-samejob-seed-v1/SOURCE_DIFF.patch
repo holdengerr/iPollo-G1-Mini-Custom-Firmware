@@ -1,0 +1,127 @@
+--- hour60_operator_candidate_v3/custom_mcu_host_async_compact_v3.lua
++++ hour60_samejob_seed_v1/custom_mcu_host_async_samejob_v1.lua
+@@ -345,7 +345,9 @@
+                 pool_job_id=p.job_id,height=p.height,difficulty=p.difficulty,
+                 cmd00_sha256=p.work_hash,cmd04_sha256=p.result_hash,
+                 nonce_hex=p.nonce_hex,proof_sha256=p.proof_hash,
+-                proof_signature=p.signature})
++                proof_signature=p.signature,
++                equivalent_generations=p.equivalent_generations,
++                attribution_class=p.attribution_class})
+         end
+       end
+       end
+@@ -410,18 +412,38 @@
+             local result_path=run_dir.."/verify-result.bin"; file(result_path,frame)
+             append(run_dir.."/cmd04.frames",frame)
+             local result_hash=sha(result_path)
+-            local match={}
+-            local checked=0; local first_recent=math.max(1,#tracked-15)
++            local checked=0; local considered=0
++            local math_cache={}; local first_recent=math.max(1,#tracked-15)
++            local function math_class(w)
++              local lane=math.floor(w.frame:byte(245)/16)%4
++              return w.job.prepow..string.char(lane)
++            end
+             local validation_begin=mono()
+             for i,w in ipairs(tracked) do
+               local eligible=latest and w.pool_generation==pool_generation and
+                   w.job.height==latest.height and
+                   (w.job_key==job_key(latest) or mono()-w.sent_ns<=grace_ns)
+               if i>=first_recent or eligible then
+-                checked=checked+1
+-                if validate_result(frame,w) then match[#match+1]=w end
++                considered=considered+1
++                -- The native gate's proof math uses prepow, returned nonce,
++                -- proof edges and work lane. It does not use the work seed's
++                -- other bytes. Validate each exact math class once, then
++                -- retain every matching frame as an unresolved source alias.
++                local class=math_class(w)
++                if math_cache[class]==nil then
++                  checked=checked+1
++                  math_cache[class]=validate_result(frame,w)
++                end
+                 assert(mono()-validation_begin<=15000000000,"proof validation wall bound exceeded")
+               end
++            end
++            -- A positive class also matches older same-prepow/lane frames outside
++            -- the native gate's recent/eligible window. Include all such aliases
++            -- before deciding pool identity; otherwise an old different-job
++            -- collision could be misreported as a unique current generation.
++            local match={}
++            for _,w in ipairs(tracked) do
++              if math_cache[math_class(w)] then match[#match+1]=w end
+             end
+             local validation_ns=mono()-validation_begin
+             local prior_pool_offset=st.offset
+@@ -434,12 +456,32 @@
+             local proof_hash=sha(proof_path)
+             local signature_path=run_dir.."/verify-identity.bin"; file(signature_path,frame:sub(5,180))
+             local signature=sha(signature_path)
++            local equivalent_generations={}
++            local chosen=nil
++            if #match>0 then
++              local first=match[1]
++              local one_pool_identity=true
++              for _,w in ipairs(match) do
++                equivalent_generations[#equivalent_generations+1]=w.generation
++                if w.pool_generation~=first.pool_generation or w.job_key~=first.job_key then
++                  one_pool_identity=false
++                end
++              end
++              -- CMD04 echoes no work seed or generation. Identical pool job/prepow
++              -- makes the proof mathematically valid for each listed CMD00, but
++              -- its physical source generation remains unresolved.
++              if one_pool_identity then chosen=match[#match] end
++            end
++            local attribution_class=#match>1 and chosen and "same_job_equivalent" or
++                                    #match==1 and "unique_generation" or "unresolved"
+             emit({event="proof_candidates",monotonic_ns=mono(),current_generation=current.generation,
+-                  checked_work_count=checked,validation_ns=validation_ns,
++                  checked_work_count=checked,considered_work_count=considered,
++                  alias_scan_count=#tracked,
++                  validation_ns=validation_ns,
+                   pool_activity_during_validation=pool_activity,
+                   matched_generations=(function() local t={} for _,w in ipairs(match) do t[#t+1]=w.generation end return t end)(),
++                  attribution_class=attribution_class,
+                   cmd04_sha256=result_hash,proof_sha256=proof_hash})
+-            local chosen=#match==1 and match[1] or nil
+             local reason=nil
+             if not chosen then reason=#match==0 and "no_exact_match" or "ambiguous_generation"
+             elseif pool_activity then reason="pool_activity_during_validation"
+@@ -459,12 +501,16 @@
+                        job_id=chosen.job.job_id,height=chosen.job.height,
+                        difficulty=chosen.job.difficulty_text,work_hash=chosen.cmd00_sha256,
+                        result_hash=result_hash,nonce_hex=hex(frame:sub(5,12)),
+-                       proof_hash=proof_hash,signature=signature}; pending[id]=p
++                       proof_hash=proof_hash,signature=signature,
++                       equivalent_generations=equivalent_generations,
++                       attribution_class=attribution_class}; pending[id]=p
+               emit({event="pool_submit",monotonic_ns=submit_ns,submit_id=id,
+                     submit_monotonic_ns=submit_ns,generation_id=p.generation,
+                     pool_generation=p.pool_generation,pool_job_id=p.job_id,height=p.height,
+                     difficulty=p.difficulty,cmd00_sha256=p.work_hash,cmd04_sha256=p.result_hash,
+-                    nonce_hex=p.nonce_hex,proof_sha256=p.proof_hash,proof_signature=p.signature})
++                    nonce_hex=p.nonce_hex,proof_sha256=p.proof_hash,proof_signature=p.signature,
++                    equivalent_generations=p.equivalent_generations,
++                    attribution_class=p.attribution_class})
+             end
+             current=nil; awaiting_arm=#tracked+1; awaiting_arm_since=mono()
+           end
+@@ -496,9 +542,13 @@
+        #tracked<max_work then
+       local prior=tracked[#tracked]
+       local distinct_ok=not require_distinct or not prior or latest.prepow~=prior.job.prepow
+-      if distinct_ok then
+-        if not current then dispatch(latest,"initial_or_post_result")
+-        elseif current.job_key~=job_key(latest) and now-current.sent_ns>=min_dwell_ns then
++      if not current then
++        if distinct_ok or (prior and prior.job_key==job_key(latest)) then
++          dispatch(latest,prior and prior.job_key==job_key(latest) and
++                          "same_job_seed_after_result" or "initial_or_post_result")
++        end
++      elseif distinct_ok then
++        if current.job_key~=job_key(latest) and now-current.sent_ns>=min_dwell_ns then
+           dispatch(latest,"changed_job")
+         elseif now-current.sent_ns>=refresh_ns then dispatch(latest,"no_proof_refresh") end
+       end

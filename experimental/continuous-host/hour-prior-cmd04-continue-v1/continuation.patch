@@ -1,0 +1,159 @@
+--- a/host.lua
++++ b/host.lua
+@@ -299,6 +299,7 @@
+   local awaiting_arm_since=nil
+   local last_arm_read_ns=0; local last_health_ns=start; local next_submit=1000
+   local pending={}; local seen={}; local pool_generation=1
++  local reissue_pending=nil; local acknowledged_prior_hash=nil; local prior_ack_attempts=0
+   local refresh_ns=tonumber(os.getenv("G1_NO_PROOF_REFRESH_SECONDS") or "60")*1000000000
+   local grace_ns=tonumber(os.getenv("G1_SAME_HEIGHT_GRACE_SECONDS") or "30")*1000000000
+   local require_distinct=os.getenv("G1_REQUIRE_DISTINCT_PREPOW")~="0"
+@@ -343,7 +344,8 @@
+       assert(health_ok(),"health gate failed"); last_health_ns=mono()
+     end
+     if awaiting_cmd01 then
+-      assert(now-awaiting_cmd01.sent_ns<=3000000000,"CMD01 work acceptance timeout")
++      assert(now-(awaiting_cmd01.accept_sent_ns or awaiting_cmd01.sent_ns)<=3000000000,
++             "CMD01 work acceptance timeout")
+     end
+     for _,p in pairs(pending) do assert(now-p.submit_ns<=15000000000,"pool response timeout") end
+     local relay_exited=false
+@@ -429,6 +431,46 @@
+                   cmd00_sha256=w.cmd00_sha256,raw_frame_hex=hex(frame)})
+           elseif cmd==4 then
+             assert(frame_ok(frame,4,186) and frame:byte(4)==0,"CMD04 CRC, node or length error")
++            local duplicate_reacked=false
++            if acknowledged_prior_hash then
++              local duplicate_path=run_dir.."/verify-result.bin"
++              file(duplicate_path,frame)
++              if sha(duplicate_path)==acknowledged_prior_hash then
++                append(run_dir.."/cmd04.frames",frame)
++                emit({event="prior_cmd04_repeated_after_ack",monotonic_ns=mono(),
++                      awaiting_generation=reissue_pending and reissue_pending.generation or
++                                          awaiting_cmd01 and awaiting_cmd01.generation or 0,
++                      cmd04_sha256=acknowledged_prior_hash})
++                assert(reissue_pending and awaiting_arm==reissue_pending.generation and
++                       prior_ack_attempts==1,
++                       "old CMD04 repeated outside pending recovery; no extra ACK")
++                local prior_generation=reissue_pending.generation-1
++                local word=witness(boot,"prior_cmd04_repeat_ack_gate")
++                assert(word==0x4dc30000+prior_generation or
++                       prior_ack_pending_marker(word,prior_generation),
++                       "old CMD04 repeat has no fresh prior ACK_PENDING witness; no extra ACK")
++                assert(serial:write(ACK)); assert(serial:flush())
++                append(run_dir.."/cmd05.frames",ACK)
++                prior_ack_attempts=2; awaiting_arm_since=mono()
++                emit({event="cmd05_reack_enqueued",monotonic_ns=awaiting_arm_since,
++                      acknowledged_generation=prior_generation,
++                      awaiting_generation=reissue_pending.generation,
++                      attempt=2,cmd04_sha256=acknowledged_prior_hash,
++                      raw_frame_hex=hex(ACK)})
++                -- Serial byte order places both ACKs before the later CMD00 replay.
++                -- Fresh ARM is still required to prove one ACK was consumed.
++                duplicate_reacked=true
++              end
++            end
++            if reissue_pending and not duplicate_reacked then
++              local unexpected_path=run_dir.."/verify-result.bin"
++              file(unexpected_path,frame); append(run_dir.."/cmd04.frames",frame)
++              emit({event="different_cmd04_during_recovery",monotonic_ns=mono(),
++                    awaiting_generation=reissue_pending.generation,
++                    cmd04_sha256=sha(unexpected_path)})
++              error("different CMD04 during recovery; no tokenless ACK")
++            end
++            if not duplicate_reacked then
+             if awaiting_cmd01 then
+               -- A prior result can race a new CMD00. Preserve and qualify its
+               -- provenance before any ACK; do not call it the pending work's proof.
+@@ -441,7 +483,15 @@
+               if prior and prior.generation+1==pending_generation and prior.sensor_first and
+                  frame:sub(181,182)==prior.sensor_first:sub(5,6) and
+                  frame:sub(183,184)==string.char(0,0) then
+-                verified=validate_result(frame,prior)
++                local matched=0; local sole_match=nil; local begin=mono()
++                for _,candidate in ipairs(tracked) do
++                  if validate_result(frame,candidate) then
++                    matched=matched+1; sole_match=candidate
++                  end
++                  assert(mono()-begin<=15000000000,
++                         "prior CMD04 uniqueness validation wall bound exceeded; no ACK")
++                end
++                verified=matched==1 and sole_match==prior
+                 if verified then
+                   prior_generation=prior.generation
+                   local signature_path=run_dir.."/verify-identity.bin"
+@@ -465,8 +515,15 @@
+                     acknowledged_generation=prior_generation,
+                     awaiting_generation=pending_generation,
+                     cmd04_sha256=result_hash,raw_frame_hex=hex(ACK)})
+-              error("prior CMD04 during CMD01 wait: exact ACK queued; stop before re-dispatch")
+-            end
++              acknowledged_prior_hash=result_hash
++              prior_ack_attempts=1
++              reissue_pending=awaiting_cmd01
++              current=nil; awaiting_cmd01=nil
++              awaiting_arm=pending_generation; awaiting_arm_since=mono()
++              emit({event="prior_cmd04_recovery_wait_arm",monotonic_ns=awaiting_arm_since,
++                    acknowledged_generation=prior_generation,
++                    awaiting_generation=pending_generation,cmd04_sha256=result_hash})
++            else
+             assert(serial:write(ACK)); assert(serial:flush())
+             local ack_ns=mono(); append(run_dir.."/cmd05.frames",ACK)
+             emit({event="cmd05_enqueued",monotonic_ns=ack_ns,current_generation=current and current.generation or 0,
+@@ -534,6 +591,8 @@
+                     nonce_hex=p.nonce_hex,proof_sha256=p.proof_hash,proof_signature=p.signature})
+             end
+             current=nil; awaiting_arm=#tracked+1; awaiting_arm_since=mono()
++            end
++            end
+           end
+         end
+       end
+@@ -545,14 +604,34 @@
+       elseif word and word~=0x5f3eb671 and word~=0x4db5e101 and word~=0x4db5e102 then
+         error(string.format("unexpected first ARM witness 0x%08x",word)) end
+     end
+-    if awaiting_arm and #tracked<max_work and now-last_arm_read_ns>=500000000 then
++    if awaiting_arm and (#tracked<max_work or reissue_pending) and now-last_arm_read_ns>=500000000 then
+       assert(now-awaiting_arm_since<=3000000000,"next ARM timeout")
+       last_arm_read_ns=now; local word=witness(boot,"next_arm")
+-      if word==0x4dc10000+awaiting_arm then awaiting_arm=nil; awaiting_arm_since=nil
+-      elseif v7_ack_pending_marker(word,awaiting_arm-1) then
++      if word==0x4dc10000+awaiting_arm then
++        awaiting_arm=nil; awaiting_arm_since=nil
++        if reissue_pending then
++          local w=reissue_pending
++          assert(w.generation==#tracked and w.pool_generation==pool_generation and
++                 latest and w.job_key==job_key(latest),
++                 "pending work no longer pool-eligible after prior ACK")
++          assert(#rx==0,"pending serial bytes before byte-identical reissue")
++          assert(serial:write(w.frame)); assert(serial:flush())
++          local retry_ns=mono()
++          append(run_dir.."/cmd00.reissue.frames",w.frame)
++          append(run_dir.."/cmd00.reissue.sent",
++                 table.concat({"G1_CMD00_REISSUED_V1",boot,tostring(w.generation),
++                               tostring(retry_ns),w.cmd00_sha256}," ").."\n")
++          w.accept_sent_ns=retry_ns
++          current=w; awaiting_cmd01=w; reissue_pending=nil
++          emit({event="work_reissued",monotonic_ns=retry_ns,
++                generation_id=w.generation,attempt=2,
++                cmd00_sha256=w.cmd00_sha256,pool_generation=w.pool_generation,
++                pool_job_id=w.job.job_id,height=w.job.height})
++        end
++      elseif prior_ack_pending_marker(word,awaiting_arm-1) then
+         emit({event="post_ack_marker_wait",monotonic_ns=mono(),
+               prior_generation=awaiting_arm-1,value_hex=string.format("%08x",word),
+-              marker_class=v7_ack_pending_marker(word,awaiting_arm-1)})
++              marker_class=prior_ack_pending_marker(word,awaiting_arm-1)})
+       elseif word and word~=0x4dc40000+(awaiting_arm-1) and
+              word~=0x4dc30000+(awaiting_arm-1) and
+              word~=0x4dc20000+(awaiting_arm-1) and
+@@ -570,7 +649,7 @@
+         elseif now-current.sent_ns>=refresh_ns then dispatch(latest,"no_proof_refresh") end
+       end
+     end
+-    if #tracked>=max_work and not current and next(pending)==nil then break end
++    if #tracked>=max_work and not current and not reissue_pending and next(pending)==nil then break end
+   end
+   assert(#tracked>=max_work and not current and next(pending)==nil,"bounded_window_expired")
+   uart_raw:close(); ACTIVE_UART_RAW=nil; serial:close(); ACTIVE_SERIAL=nil

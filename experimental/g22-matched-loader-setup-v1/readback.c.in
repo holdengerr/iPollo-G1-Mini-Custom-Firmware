@@ -1,0 +1,25 @@
+/* Read only the six aligned words selected from the pinned setup instructions. */
+static int verify_matched_setup(struct mcu *m) {
+  static const struct { uint32_t address, word; } checks[] = {
+@CHECKS@
+  };
+  for (unsigned int i = 0; i < sizeof(checks) / sizeof(checks[0]); ++i) {
+    uint32_t address = checks[i].address;
+    uint32_t value = 0;
+    if (mcu_read(m, address, &value) < 0) {
+      int error = errno;
+      set_failure("matched-setup-read reg=0x%08x errno=%d", address, error);
+      fprintf(stderr, "matched-setup pre-release read failed reg=0x%08x errno=%d\n", address, error);
+      return -1;
+    }
+    printf("matched-setup pre-release reg=0x%08x value=0x%08x expected=0x%08x\n",
+           address, value, checks[i].word);
+    if (value != checks[i].word) {
+      set_failure("matched-setup-mismatch reg=0x%08x value=0x%08x expected=0x%08x",
+                  address, value, checks[i].word);
+      return -1;
+    }
+  }
+  puts("matched-setup pre-release verified words=6");
+  return 0;
+}
