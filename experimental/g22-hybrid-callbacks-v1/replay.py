@@ -13,7 +13,8 @@ sys.path.insert(0, str(EXPERIMENTAL / "g22-source-staged/first_staged"))
 from model import cpu
 
 RET, STACK, SESSION, WORK = 0x20000, 0x6dc0, 0x4300, 0x4900
-GATES = [(1, 0x40000100, 4, 0x10001), (1, 0x40000118, 4, 0x10001)]
+STACK_BOTTOM = 0x5000
+GATE_CONTROL_PAIR = [(1, 0x40000100, 4, 0x10001), (1, 0x40000118, 4, 0x10001)]
 UART = 0x4f000480
 WINDOWS = ((0x40000000, 0x40001000), (0x41000000, 0x41001000),
            (0x41200000, 0x41201000), (0x4f000000, 0x4f001000))
@@ -172,13 +173,34 @@ class Replay(cpu.Machine):
         self.pc = start
         while self.pc != RET:
             require(self.step_count < 100000, f"instruction budget exceeded at {self.pc:#x}")
+            require(STACK_BOTTOM <= self.r[2] <= STACK, f"SP outside reservation before {self.pc:#x}: {self.r[2]:#x}")
+            pc = self.pc
             self.step()
+            require(STACK_BOTTOM <= self.r[2] <= STACK, f"SP outside reservation after {pc:#x}: {self.r[2]:#x}")
         require(self.r[2] == STACK and self.r[0] == 0 and all(self.r[reg] == value for reg, value in self.saved.items()),
                 "callee violated the stack or saved-register ABI")
         return self
 
 
+def verify_transient_stack_underflow_rejected(image):
+    start = 0x17ecc
+    offset = start - 0x3000
+    synth = bytearray(image)
+    # A transient SP decrement with no memory access, then restoration and return.
+    struct.pack_into("<III", synth, offset, 0xff010113, 0x01010113, 0x00008067)
+    model = Replay(bytes(synth), (820, 820))
+    model.r[2] = STACK_BOTTOM
+    try:
+        model.execute(start)
+    except ValueError as error:
+        require(str(error) == "SP outside reservation after 0x17ecc: 0x4ff0",
+                f"wrong error for transient SP underflow: {error}")
+    else:
+        raise ValueError("model accepted an SP underflow that restored SP before return")
+
+
 def compare(baseline, candidate, symbols):
+    verify_transient_stack_underflow_rejected(baseline)
     scenarios = {
         "stage-good": (0x183e8, (820, 820), (), False),
         "stage-invalid-bcd": (0x183e8, (820, 820), ((0x1841c, 0x15fa),), False),
@@ -199,9 +221,10 @@ def compare(baseline, candidate, symbols):
         require((name == "gate-only" or left.r[10] == right.r[10]) and
                 left.ram[SESSION:SESSION + 0x364] == right.ram[SESSION:SESSION + 0x364],
                 f"{name}: stock/candidate outcome or state changed")
-        expected_stop = name in {"stage-invalid-bcd", "thermal-high", "thermal-exact-trip",
-                                 "thermal-invalid-bcd", "gate-only"}
-        require((right.trace[-2:] == GATES) == expected_stop, f"{name}: shutoff sequence differs: {right.trace!r}")
+        expected_gate_control = name in {"stage-invalid-bcd", "thermal-high", "thermal-exact-trip",
+                                         "thermal-invalid-bcd", "gate-only"}
+        require((right.trace[-2:] == GATE_CONTROL_PAIR) == expected_gate_control,
+                f"{name}: gate-control transition differs: {right.trace!r}")
         if name.startswith("thermal"):
             passing = name in {"thermal-normal", "thermal-below-clear-boundary"}
             require(right.r[10] == int(passing), f"{name}: heat/hold decision differs")
@@ -215,14 +238,14 @@ def compare(baseline, candidate, symbols):
             expected_symbols.append("g1_sample_sensor0_bcd")
         if name.startswith("thermal"):
             expected_symbols.append("g1_sample_sensor1_bcd")
-        if expected_stop:
+        if expected_gate_control:
             expected_symbols.append("g1_set_clock_control_words")
         require(all(symbols[name] in right.fetched for name in expected_symbols), "substitute callback not executed")
         require(not {0x16070, 0x164c4, 0x16674} & right.fetched, "candidate fell into a stock callback")
-        require(right.low >= 0x5000, "candidate callback stack exceeds reserved range")
+        require(right.low >= STACK_BOTTOM, "candidate callback stack exceeds reserved range")
         report[name] = {"matched_mmio_events": len(right.trace), "raw_sensor_words": [hex(x) for x in right.sample_words],
                         "stock_instructions": left.step_count, "candidate_instructions": right.step_count,
-                        "candidate_stack_low": hex(right.low), "gate_pair_observed": expected_stop,
+                        "candidate_stack_low": hex(right.low), "gate_pair_observed": expected_gate_control,
                         "trace_sha256": sha256(json.dumps(right.trace, separators=(",", ":")).encode()).hexdigest()}
     for channel, pc in enumerate((0x164c4, 0x16674)):
         fresh_symbol = symbols[f"g1_sample_sensor{channel}_bcd"]
