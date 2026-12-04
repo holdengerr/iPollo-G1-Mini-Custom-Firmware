@@ -19,6 +19,13 @@ RESET = [
 ]
 
 
+def rescue_transactions(word):
+    flat = [(0, READY, 0), (0, PROGRESS, 0x12345679)] * 6
+    return flat + RESET + [(1, READY, 0)] * 20 + [
+        (0, META_2C, 0x12340000), (1, META_2C, 0x12350000), (1, RUN, 1), (1, SLOT, word),
+    ]
+
+
 def verify_v7(work, reference, command):
     require = V6["require"]
     trace = (work / "source/async.trace").read_bytes()
@@ -28,10 +35,7 @@ def verify_v7(work, reference, command):
             "v7 ordinary work, result, ACK, or timer trace differs from frozen v6")
     runs, result_reads = V6["validate_asic"](rows[:end])
     frames, wire_count = V6["validate_uart"](rows)
-    flat = [(0, READY, 0), (0, PROGRESS, 0x12345679)] * 6
-    suffix = flat + RESET + [(1, READY, 0)] * 20 + [
-        (0, META_2C, 0x12340000), (1, META_2C, 0x12350000), (1, RUN, 1), (1, SLOT, RESCUE_WORD),
-    ]
+    suffix = rescue_transactions(RESCUE_WORD)
     require(rows[end:] == suffix, "watchdog threshold, reset access, re-strobe or witness order differs")
     decode = runpy.run_path(str(reference / "decode_timer_marker.py"))
     decode["test"]()

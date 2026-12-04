@@ -188,5 +188,73 @@
       "modeled_rescue_marker": "0x4ef40001",
       "native_v7_limit_controls": "pass"
     }
+  },
+  "source-async-v8": {
+    "sha256": {
+      "Mini-G22.bin": "03c1497f616e516e90728fc69aac6945eda33b397acf6d8a75441c928fcb0f5e",
+      "Mini-G22.txt": "0572f7592dd85c4fb32b8179c268b1c68796eab7d487a871b387d6575b889101",
+      "Mini-G22-Loader.bin": "cc592d594061067830872078cd8e3854a04c113af011fb104b6b01ec7bd6a866",
+      "Mini-G22-Loader.txt": "a1c88b21fb138edf6206a4e2b0404de7cc651ecc636a5326a0860c06d342f383",
+      "app.elf": "42c4b0a467daaf7f165941525af2979bf671db586feb91ca8d78161b4d75c6cd",
+      "app.code": "b7323c30283991d0d6efbe568935dc8977a3729d2e0808b302c09d17a174a1f7"
+    },
+    "validation": {
+      "offline_only": true,
+      "cold_boot_qualified": false,
+      "async_max_work": 240,
+      "app_start": "0x10000",
+      "app_end": "0x13b2c",
+      "session_end": "0x4664",
+      "crc_quartet": [
+        "23b96d4a",
+        "8498c803",
+        "2c00f8e9",
+        "f51438fe"
+      ],
+      "native_packet_count": 3929,
+      "initializer_exact_mock_transactions": 1368,
+      "initializer_trace_sha256": "1e794454530226d50785590d091998c612b14c98dacea8d07a6a5c8f3bc27480",
+      "async_exact_mock_transactions": 21542,
+      "async_trace_sha256": "e2a95e53b5f03314b0dfb3d85e137f90964d172efe5c1a8e6e2dc37c4cb31989",
+      "bootstrap_mock_rails_clocks_adc": "pass",
+      "source_reference_adc_conversion_inputs": 4093,
+      "source_a4_mock_cases": [
+        "exact",
+        "wrong CRC",
+        "incomplete",
+        "trailing byte",
+        "TX never ready"
+      ],
+      "runtime_profile": "async_timer3_hour_v8",
+      "timer_event_cap": 8192,
+      "foreground_turn_cap": 1073741824,
+      "watchdog_equal_sample_cap": 6,
+      "watchdog_rescue_cap": 3,
+      "modeled_asic_runs": 240,
+      "modeled_distinct_input_frames": 240,
+      "modeled_result_reads": 44,
+      "modeled_uart_frame_count": 481,
+      "modeled_uart_byte_count": 4026,
+      "modeled_hour_timer_counts": [
+        256,
+        1024,
+        2049,
+        4096,
+        8192
+      ],
+      "modeled_rescue_transactions": 45,
+      "modeled_rescue_marker": "0x50ff0001",
+      "native_v8_limit_controls": "pass",
+      "linked_cap_clock_call_order": {
+        "work": {
+          "clock_call_pc": "0x10cbc",
+          "witness": "0x4dcffffb"
+        },
+        "foreground": {
+          "clock_call_pc": "0x10d14",
+          "witness": "0x4dcffffc"
+        }
+      }
+    }
   }
 }

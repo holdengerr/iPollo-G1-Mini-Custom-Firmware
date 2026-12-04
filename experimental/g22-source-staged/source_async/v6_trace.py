@@ -20,7 +20,7 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def validate_asic(rows):
+def validate_asic(rows, generations=64):
     transfers = []
     addresses = []
     for operation, address, value in rows:
@@ -32,17 +32,17 @@ def validate_asic(rows):
             addresses.append(address)
     result = [address for op, address, _ in rows if op == 0 and address in RESULT_READS]
     clears = [value for op, address, value in rows if op == 1 and address == READY]
-    require(len(transfers) == 64 and not addresses and result == RESULT_READS and clears == [0],
+    require(len(transfers) == generations and not addresses and result == RESULT_READS and clears == [0],
             "wrong number of work generations, result reads or READY clears")
-    require(sum(op == 0 and address == PROGRESS for op, address, _ in rows) == 66,
+    require(sum(op == 0 and address == PROGRESS for op, address, _ in rows) == generations + 2,
             "changed work-baseline or sparse progress read count")
     return len(transfers), len(result)
 
 
-def validate_uart(rows):
+def validate_uart(rows, generations=64):
     wire = bytes(value for op, address, value in rows if op == 1 and address == FIFO)
     at = 0
-    commands = [3, 1] * 64 + [4]
+    commands = [3, 1] * generations + [4]
     for command in commands:
         span = 186 if command == 4 else 8
         frame = wire[at:at + span]
@@ -53,7 +53,7 @@ def validate_uart(rows):
     return len(commands), len(wire)
 
 
-def verify_native_limits(work, reference, command):
+def verify_native_limits(work, reference, command, cap=2048):
     linux = REPLAY["linux"]
     prefix = ["wsl", "-e"] if os.name == "nt" else []
     core = HERE / "reference/async_core.c"
@@ -67,7 +67,7 @@ def verify_native_limits(work, reference, command):
                  "-DTIMER3_MIN_EVENT_GAP=4096", "-DPROGRESS_SAMPLE_INTERVAL=16", "-I", linux(core.parent),
                  linux(fixture), linux(core), "-o", executable], runtime)
         receipts.append(command([*prefix, executable], runtime))
-    require(len(set(receipts)) == 1 and "2048-event cap" in receipts[0], "v6 native limit replay failed")
+    require(len(set(receipts)) == 1 and f"{cap}-event cap" in receipts[0], "native limit replay failed")
 
 
 def verify_v6(work, reference, command):

@@ -101,7 +101,19 @@ def with_reset(subdir, fixture, initializer, source, flags, tool, command):
     return fixture, RESET_IO, ["asic-reset.o", "-Wl,--gc-sections"]
 
 
-def verify(work, hybrid, core, source, flags, tool, command, *, real_reset=False):
+def with_unique_work(fixture):
+    # Frozen hour fixture XORs a byte and can repeat it on nonconsecutive generations.
+    # Apply these exact fixture-only substitutions to both sides of the differential.
+    for old, new in (("work[2]=work[3]=0;", "work[2]=work[3]=0; work[10]=1;"),
+                     ("work[10]^=0x5a;", "work[10]=2;"),
+                     ("work[10]^=(uint8_t)generation;", "work[10]=(uint8_t)generation;")):
+        if fixture.count(old) != 1:
+            raise ValueError(f"hour work fixture anchor differs: {old}")
+        fixture = fixture.replace(old, new)
+    return fixture
+
+
+def verify(work, hybrid, core, source, flags, tool, command, *, real_reset=False, unique_work=False):
     import subprocess
     prefix = ["wsl", "-e"] if os.name == "nt" else []
     init_traces = []
@@ -121,6 +133,8 @@ def verify(work, hybrid, core, source, flags, tool, command, *, real_reset=False
 
         (subdir / "async_runtime.c").write_bytes(runtime.read_bytes())
         fixture = (hybrid / "rv32_timer_probe.c").read_text(encoding="ascii")
+        if unique_work:
+            fixture = with_unique_work(fixture)
         for kind, method in (("uint32_t", "read32"), ("void", "write32"), ("uint8_t", "read8"), ("void", "write8")):
             old = f"{kind} async_host_{method}("
             if fixture.count(old) != 1:
