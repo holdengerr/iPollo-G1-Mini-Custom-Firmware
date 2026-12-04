@@ -53,6 +53,8 @@ def main():
     parser.add_argument("--include-v6", action="store_true", help="also verify the held extended async v6 application")
     parser.add_argument("--include-v7", action="store_true", help="also verify the held v6 and watchdog v7 applications")
     parser.add_argument("--include-v8", action="store_true", help="verify all held profiles through hour-v8")
+    parser.add_argument("--include-loader-entry", action="store_true",
+                        help="also verify the held source-loader entry control")
     args = parser.parse_args()
     check_manifest(HERE)
     # The existing bootstrap manifest pins repository LF text. Windows worktrees
@@ -76,6 +78,11 @@ def main():
             profile_dir = Path(scratch) / profile
             profile_dir.mkdir()
             results[profile] = async_app(profile_dir, first_stage, runtime_version=version)
+        if args.include_loader_entry:
+            entry_build = runpy.run_path(str(HERE / "loader_entry_v1/build.py"))["build"]
+            entry_dir = Path(scratch) / "loader-entry-v1"
+            entry_dir.mkdir()
+            results["loader-entry-v1"] = entry_build(entry_dir, first_stage)
         receipts = {name: check_profile(name, built, expected[name]) for name, built in results.items()}
         if args.output:
             args.output.mkdir()

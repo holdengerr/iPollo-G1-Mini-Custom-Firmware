@@ -256,5 +256,70 @@
         }
       }
     }
+  },
+  "loader-entry-v1": {
+    "sha256": {
+      "Mini-G22.bin": "99aede8afe7a91d207309f03552a252efe16f6039fcb939ee170387a0d547288",
+      "Mini-G22.txt": "6e9c8681efb5a4d904d84d0d4dc37ef2d022474534abee635fb33b1074e6b37f",
+      "Mini-G22-Loader.bin": "d6703239b34fe1c8201cfc53d0e4a8b060e3d588c912364c1d6e9a5486b09c5c",
+      "Mini-G22-Loader.txt": "a1c88b21fb138edf6206a4e2b0404de7cc651ecc636a5326a0860c06d342f383",
+      "loader.elf": "ec3f1d1af6c76b83f7197e3c63d96605b4b4c872da52f0574c7363a99974f21c",
+      "loader.code": "433c6a975b3a0758ff554425867e0fbf19aff86e59e7e15f72783f43dd6f80c7",
+      "loader.disasm.txt": "895710be21c38d23dee5c79cd297b8aea18475d7aebb944c1a142a37a41d5b67",
+      "loader.map": "215b970c446d05f0a0d09fa06eaae0d642f7dffcf079a73105ad49b5b293f419",
+      "app.elf": "2894a030a5a7d903a09e87e9802c1c1136387ffade0c03bb388d8213d64b4439",
+      "app.code": "bcdf7915590323770ab20f742a1d84ab852c5cb35a4c5503e5b6e4ae8f792e47"
+    },
+    "validation": {
+      "offline_only": true,
+      "word_crc_quartet": [
+        "add386f2",
+        "8498c803",
+        "1a957c52",
+        "4ea74d86"
+      ],
+      "native_mock_writes": 157,
+      "stock_and_control_entry_word": "0140006f",
+      "loader_data_anchor": "d6682b17",
+      "witness": "7394e265",
+      "rv32_control": {
+        "normal": {
+          "reached_pcs": [
+            "0x1000",
+            "0x1014",
+            "0x1018",
+            "0x101c",
+            "0x1020",
+            "0x1024",
+            "0x1028"
+          ],
+          "witness_visible": true,
+          "park_modeled": true
+        },
+        "before-store": {
+          "reached_pcs": [
+            "0x1000",
+            "0x1014",
+            "0x1018",
+            "0x101c",
+            "0x1020"
+          ],
+          "witness_visible": false,
+          "park_modeled": false
+        },
+        "visible-store-interrupted": {
+          "reached_pcs": [
+            "0x1000",
+            "0x1014",
+            "0x1018",
+            "0x101c",
+            "0x1020",
+            "0x1024"
+          ],
+          "witness_visible": true,
+          "park_modeled": false
+        }
+      }
+    }
   }
 }
