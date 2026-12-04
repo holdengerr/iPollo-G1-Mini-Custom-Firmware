@@ -1,0 +1,9 @@
+# Experimental continuous G1 Mini host
+
+This directory holds the project-owned host source for serialized Stratum work, G22 UART exchange, exact-work Cuckatoo32 proof validation, pool submission, and bounded witness reads. It is a research candidate, **not a production release**. A first guarded live attempt loaded one distinct pool job but returned no proof; the cause remains unknown. `custom_mcu_host_v2.lua` adds raw UART and witness evidence for a separately supervised repeat. The source-only MCU bootstrap remains unqualified for first executable boot selection.
+
+`build.sh` compiles the native helpers with a static ARMv7 hard-float toolchain. Set `G1_ARM_PREFIX` to the toolchain executable prefix when it is not on `PATH`. The Lua host requires the target's `luci.json`, a pinned `witness-read-once` reader, the native helpers, a qualified cooling and rail health hook, and exclusive UART/I²C ownership. `G1_EXTERNAL_WITNESS=1` disables its in-loop post-work reads and writes a private `cmd00.sent` receipt after a successful frame write and flush for a separately supervised collector. A target deployment must pin every executable and independently preserve original firmware recovery materials.
+
+The host sends at most the configured work count and does not reuse a previous `CONT_DONE` marker as a receive-ready permit. It validates a complete CMD04 against the exact sent CMD00 before pool submission, queues CMD05 promptly, and records the actual pool response. A newer job at the same height does not silently discard an exact-work proof; the pool response determines acceptance. No accepted custom work has yet been physically observed.
+
+Offline qualification and the physical run receipts are kept in `C:\G1MiniReverse\outputs\custom-pipeline-overnight\host` and `...\hardware\runs`. They are not inputs to this source build. No pool credentials, target-specific configuration, original firmware image, or raw run archive is included here.
