@@ -26,4 +26,6 @@ The host sends at most the configured work count and does not reuse a previous `
 
 `custom_mcu_host_async_supervised60_v1.lua` is a separate, **physically untested** 240-work/3600-second host candidate for the hour-v8 MCU source. It adds bounded pool reconnect handling, pool-connection generation quarantine, extended rescued-marker wait decoding, and separate native relay and monotonic deadline supervisors. The older 600-second host and relay remain available. See [the source and offline test note](HOUR_HOST_V1.md).
 
+`custom_mcu_host_async_supervised60_compact_v2.lua` is a separately versioned, **physically untested** compact-receipts variant. It keeps exact raw work/result/ACK bytes in bounded ledgers and caps JSON, witness, UART and relay output to fit a small target tmpfs. Its separate relay helper is `tcp_relay_hour_compact.c`; the hour-v1 host and relay are unchanged. See [the compact storage and replay note](HOUR_COMPACT_V2.md). The local operator input package and physical receipts are excluded from this repository.
+
 Offline qualification and the physical run receipts are kept in `C:\G1MiniReverse\outputs\custom-pipeline-overnight\host` and `...\hardware\runs`. They are not inputs to this source build. No pool credentials, target-specific configuration, original firmware image, or raw run archive is included here.
