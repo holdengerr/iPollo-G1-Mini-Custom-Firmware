@@ -28,12 +28,29 @@ def positive_decimal(value, label):
 
 
 def score(meta, events):
+    events = list(events)
     start = int(meta["start_monotonic_ns"])
     end = int(meta["end_monotonic_ns"])
     if end <= start:
         raise ValueError("run window must have positive duration")
     seconds = Decimal(end - start) / Decimal(1_000_000_000)
+    # A submit can be pending when the declared score window closes, even if
+    # its response is captured later. Keep that boundary visible without
+    # moving the score denominator or crediting the late response to the run.
+    submits_in_window = {}
+    for event in events:
+        if event.get("event") != "pool_submit":
+            continue
+        submit_ns = int(event["submit_monotonic_ns"])
+        if not start <= submit_ns <= end:
+            continue
+        submit_id = str(event["submit_id"])
+        if not submit_id or submit_id in submits_in_window:
+            raise ValueError(f"missing/duplicate pool submit_id {submit_id!r}")
+        submits_in_window[submit_id] = submit_ns
     seen = set()
+    responded_by_end = set()
+    late_responses = set()
     accepted = rejected = stale = duplicate = 0
     accepted_work = Decimal(0)
     missing_difficulty = 0
@@ -42,15 +59,24 @@ def score(meta, events):
     for event in events:
         if event.get("event") != "pool_response":
             continue
+        decision = event.get("pool_accepted")
+        if type(decision) is not bool:
+            raise ValueError(f"pool_accepted must be a Boolean for submit_id {event.get('submit_id')!r}")
         response_ns = int(event["response_monotonic_ns"])
+        submit_id = str(event["submit_id"])
+        if response_ns > end and submit_id in submits_in_window:
+            if submit_id in late_responses:
+                raise ValueError(f"duplicate late pool response submit_id {submit_id}")
+            late_responses.add(submit_id)
         if not start <= response_ns <= end:
             continue
-        submit_id = str(event["submit_id"])
         if submit_id in seen:
             raise ValueError(f"duplicate pool response submit_id {submit_id}")
         seen.add(submit_id)
+        if submit_id in submits_in_window:
+            responded_by_end.add(submit_id)
         generations.add(str(event.get("generation_id", "unknown")))
-        if event.get("pool_accepted") is True:
+        if decision:
             accepted += 1
             if event.get("difficulty") is None:
                 missing_difficulty += 1
@@ -68,6 +94,9 @@ def score(meta, events):
             if latency < 0:
                 raise ValueError(f"negative response latency for {submit_id}")
             latencies_ms.append(latency)
+    if responded_by_end & late_responses:
+        raise ValueError("pool submission has responses both inside and after the score window")
+    pending_at_end = set(submits_in_window) - responded_by_end
     result = {
         "duration_seconds": float(seconds),
         "distinct_generations_with_pool_responses": len(generations),
@@ -75,6 +104,10 @@ def score(meta, events):
         "rejected": rejected,
         "stale_rejections": stale,
         "duplicate_rejections": duplicate,
+        "submit_events_in_window": len(submits_in_window),
+        "pending_submissions_at_end": len(pending_at_end),
+        "late_responses_for_window_submissions": len(late_responses),
+        "unresolved_submissions_in_capture": len(pending_at_end - late_responses),
         "accepted_difficulty_sum": None if missing_difficulty else str(accepted_work),
         "difficulty_missing_accepted": missing_difficulty,
         "accepted_work_per_second": None if missing_difficulty else float(accepted_work / seconds),
