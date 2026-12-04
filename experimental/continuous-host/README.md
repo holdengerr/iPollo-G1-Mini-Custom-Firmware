@@ -24,4 +24,6 @@ The host sends at most the configured work count and does not reuse a previous `
 
 `custom_mcu_host_async_sustained_lane1_v7_lateproof_dwell40_v1.lua` is a separate, **physically untested** timing candidate. It changes only lateproof20's default no-proof dwell to 40 seconds. A future wrapper must pin effective `G1_MIN_NO_PROOF_DWELL_SECONDS=40` or leave it unset and record that choice. See [the focused replay note](V7_LATE_PROOF_DWELL40.md). The active miner package is unchanged.
 
+`custom_mcu_host_async_supervised60_v1.lua` is a separate, **physically untested** 240-work/3600-second host candidate for the hour-v8 MCU source. It adds bounded pool reconnect handling, pool-connection generation quarantine, extended rescued-marker wait decoding, and separate native relay and monotonic deadline supervisors. The older 600-second host and relay remain available. See [the source and offline test note](HOUR_HOST_V1.md).
+
 Offline qualification and the physical run receipts are kept in `C:\G1MiniReverse\outputs\custom-pipeline-overnight\host` and `...\hardware\runs`. They are not inputs to this source build. No pool credentials, target-specific configuration, original firmware image, or raw run archive is included here.
