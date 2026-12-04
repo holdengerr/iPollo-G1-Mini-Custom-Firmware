@@ -201,6 +201,7 @@ local function async_main()
   local pending={}; local seen={}; local pool_generation=1
   local refresh_ns=tonumber(os.getenv("G1_NO_PROOF_REFRESH_SECONDS") or "12")*1000000000
   local grace_ns=tonumber(os.getenv("G1_SAME_HEIGHT_GRACE_SECONDS") or "30")*1000000000
+  local require_distinct=os.getenv("G1_REQUIRE_DISTINCT_PREPOW")=="1"
   assert(refresh_ns>=1000000000 and refresh_ns<=60000000000 and grace_ns>=0 and grace_ns<=120000000000)
   local function job_key(j)
     return j and (tostring(j.job_id)..":"..tostring(j.height)..":"..j.difficulty_text..":"..hex(j.prepow)) or ""
@@ -215,6 +216,9 @@ local function async_main()
     local digest=sha(path)
     assert(serial:write(frame)); assert(serial:flush())
     local sent=mono()
+    local send_receipt=table.concat({"G1_CMD00_SENT_V1",boot,tostring(generation),tostring(sent),digest}," ").."\n"
+    atomic_file(run_dir.."/cmd00-"..generation..".sent",send_receipt)
+    atomic_file(run_dir.."/cmd00.sent",send_receipt)
     local w={generation=generation,job=j,frame=frame,seed=seed,path=path,
              cmd00_sha256=digest,sent_ns=sent,job_key=job_key(j),sensor_first=nil}
     tracked[#tracked+1]=w; current=w; awaiting_cmd01=w
@@ -297,13 +301,19 @@ local function async_main()
                    frame:sub(5,6)==string.char(0xa1,0xa1),"CMD01 reject or bad frame")
             assert(awaiting_cmd01,"unexpected CMD01 acceptance")
             local w=awaiting_cmd01; awaiting_cmd01=nil; w.accepted_ns=mono()
+            assert(w.sensor_first,"CMD01 without preceding per-work CMD03")
             file(run_dir.."/cmd01-"..w.generation..".bin",frame)
             emit({event="work_accepted",monotonic_ns=w.accepted_ns,generation_id=w.generation,
                   cmd00_sha256=w.cmd00_sha256,raw_frame_hex=hex(frame)})
           elseif cmd==4 then
             assert(frame_ok(frame,4,186) and frame:byte(4)==0,"CMD04 CRC, node or length error")
-            assert(current and not awaiting_cmd01,"CMD04 without accepted work")
             assert(serial:write(ACK)); assert(serial:flush())
+            local ack_ns=mono(); file(run_dir.."/cmd05-"..#tracked..".bin",ACK)
+            emit({event="cmd05_enqueued",monotonic_ns=ack_ns,current_generation=current and current.generation or 0,
+                  raw_frame_hex=hex(ACK)})
+            assert(current and not awaiting_cmd01,"CMD04 arrived without accepted current work; ACK queued, proof quarantined")
+            assert(current.sensor_first and frame:sub(181,182)==current.sensor_first:sub(5,6) and
+                   frame:sub(183,184)==string.char(0,0),"CMD04 telemetry disagrees with accepted work CMD03")
             local result_path=run_dir.."/cmd04-"..#tracked..".bin"; file(result_path,frame)
             local result_hash=sha(result_path)
             local match={}
@@ -349,24 +359,29 @@ local function async_main()
     now=mono()
     if replied and not initial_arm and now-last_arm_read_ns>=200000000 then
       last_arm_read_ns=now; local word=witness(boot,"initial_arm")
-      if word==0x4db60001 then initial_arm=true
+      if word==0x4dc10001 then initial_arm=true
       elseif word and word~=0x5f3eb671 and word~=0x4db5e101 and word~=0x4db5e102 then
         error(string.format("unexpected first ARM witness 0x%08x",word)) end
     end
     if awaiting_arm and #tracked<max_work and now-last_arm_read_ns>=200000000 then
       assert(now-awaiting_arm_since<=3000000000,"next ARM timeout")
       last_arm_read_ns=now; local word=witness(boot,"next_arm")
-      if word==0x4db60000+awaiting_arm then awaiting_arm=nil; awaiting_arm_since=nil
-      elseif word and word~=0x4db70000+(awaiting_arm-1) and
-             word~=0x4db90000+(awaiting_arm-1) and
-             word~=0x4db60000+(awaiting_arm-1) then
+      if word==0x4dc10000+awaiting_arm then awaiting_arm=nil; awaiting_arm_since=nil
+      elseif word and word~=0x4dc40000+(awaiting_arm-1) and
+             word~=0x4dc30000+(awaiting_arm-1) and
+             word~=0x4dc20000+(awaiting_arm-1) and
+             word~=0x4dc10000+(awaiting_arm-1) then
         error(string.format("unexpected next ARM witness 0x%08x",word)) end
     end
     if initial_arm and st.logged_in and latest and not awaiting_cmd01 and not awaiting_arm and
        #tracked<max_work then
-      if not current then dispatch(latest,"initial_or_post_result")
-      elseif current.job_key~=job_key(latest) then dispatch(latest,"changed_job")
-      elseif now-current.sent_ns>=refresh_ns then dispatch(latest,"no_proof_refresh") end
+      local prior=tracked[#tracked]
+      local distinct_ok=not require_distinct or not prior or latest.prepow~=prior.job.prepow
+      if distinct_ok then
+        if not current then dispatch(latest,"initial_or_post_result")
+        elseif current.job_key~=job_key(latest) then dispatch(latest,"changed_job")
+        elseif now-current.sent_ns>=refresh_ns then dispatch(latest,"no_proof_refresh") end
+      end
     end
     if #tracked>=max_work and not current and next(pending)==nil then break end
   end
