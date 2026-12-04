@@ -53,17 +53,7 @@ def validate_uart(rows):
     return len(commands), len(wire)
 
 
-def verify_v6(work, reference, command):
-    rows = list(struct.iter_unpack("<III", (work / "source/async.trace").read_bytes()))
-    runs, result_reads = validate_asic(rows)
-    frames, wire_count = validate_uart(rows)
-    words = [value for op, address, value in rows if op == 1 and address == SLOT]
-    require(words[-1] == 0x4dc40040 and 0x4dc10041 not in words, "ACK64 or ARM65 behavior differs")
-    decode = runpy.run_path(str(reference / "decode_timer_marker.py"))
-    decode["test"]()
-    counts = {decode["decode"](word)["count"] for word in words if word >> 24 == 0x4e}
-    require(counts == {256, 1024}, "extended v6 timer marker decode differs")
-
+def verify_native_limits(work, reference, command):
     linux = REPLAY["linux"]
     prefix = ["wsl", "-e"] if os.name == "nt" else []
     core = HERE / "reference/async_core.c"
@@ -78,6 +68,19 @@ def verify_v6(work, reference, command):
                  linux(fixture), linux(core), "-o", executable], runtime)
         receipts.append(command([*prefix, executable], runtime))
     require(len(set(receipts)) == 1 and "2048-event cap" in receipts[0], "v6 native limit replay failed")
+
+
+def verify_v6(work, reference, command):
+    rows = list(struct.iter_unpack("<III", (work / "source/async.trace").read_bytes()))
+    runs, result_reads = validate_asic(rows)
+    frames, wire_count = validate_uart(rows)
+    words = [value for op, address, value in rows if op == 1 and address == SLOT]
+    require(words[-1] == 0x4dc40040 and 0x4dc10041 not in words, "ACK64 or ARM65 behavior differs")
+    decode = runpy.run_path(str(reference / "decode_timer_marker.py"))
+    decode["test"]()
+    counts = {decode["decode"](word)["count"] for word in words if word >> 24 == 0x4e}
+    require(counts == {256, 1024}, "extended v6 timer marker decode differs")
+    verify_native_limits(work, reference, command)
     return {"runtime_profile": "async_timer3_sustained_v6", "timer_event_cap": 2048,
             "foreground_turn_cap": 0x4000000, "modeled_asic_runs": runs, "modeled_result_reads": result_reads,
             "modeled_uart_frame_count": frames, "modeled_uart_byte_count": wire_count,

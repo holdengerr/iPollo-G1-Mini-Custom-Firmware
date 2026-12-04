@@ -1,4 +1,4 @@
-"""Build held source-owned G22 applications with pinned async v3 or v6 runtime."""
+"""Build held source-owned G22 applications with pinned async v3, v6, or v7 runtime."""
 
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ ROOT = HERE.parents[2]
 BOOT = ROOT / "experimental/g22-bootstrap"
 HYBRID = HERE / "reference"
 SUSTAINED = HERE / "reference_v6"
+WATCHDOG = HERE / "reference_v7"
 STAGED = HERE.parent / "first_staged"
 TOOLS = runpy.run_path(str(STAGED / "build.py"))
 COMMON = TOOLS["COMMON"]
@@ -92,20 +93,23 @@ def pack(work, text, staged):
     return crcs, expected_writes
 
 
-def build(work, staged, sustained=False):
-    reference = SUSTAINED if sustained else HYBRID
+def build(work, staged, runtime_version=3):
+    reference = {3: HYBRID, 6: SUSTAINED, 7: WATCHDOG}[runtime_version]
     transform(work, reference)
     text, symbols = build_app(work)
     crcs, writes = pack(work, text, staged)
     verify = runpy.run_path(str(HERE / "replay.py"))["verify"]
-    receipts = verify(work, reference, HYBRID, BOOT / "src", FLAGS, tool, cmd)
-    metadata = {"offline_only": True, "cold_boot_qualified": False, "async_max_work": 64 if sustained else 8,
+    receipts = verify(work, reference, HYBRID, BOOT / "src", FLAGS, tool, cmd, real_reset=runtime_version == 7)
+    metadata = {"offline_only": True, "cold_boot_qualified": False, "async_max_work": 8 if runtime_version == 3 else 64,
                 "app_start": "0x10000", "app_end": hex(symbols["app_code_end"]),
                 "session_end": hex(symbols["session_end"]), "crc_quartet": crcs,
                 "native_packet_count": writes, **receipts}
-    if sustained:
+    if runtime_version == 6:
         metrics = runpy.run_path(str(HERE / "v6_trace.py"))
         metadata.update(metrics["verify_v6"](work, reference, cmd))
+    if runtime_version == 7:
+        metrics = runpy.run_path(str(HERE / "v7_trace.py"))
+        metadata.update(metrics["verify_v7"](work, reference, cmd))
     (work / "validation.json").write_bytes((json.dumps(metadata, indent=2) + "\n").encode())
     names = ("app.elf", "app.map", "app.code", "app.disasm.txt", "Mini-G22.bin", "Mini-G22.txt",
              "Mini-G22-Loader.bin", "Mini-G22-Loader.txt", "validation.json")

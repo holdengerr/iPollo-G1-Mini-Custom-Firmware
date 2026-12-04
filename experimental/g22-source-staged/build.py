@@ -51,6 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="new directory for verified artifacts, otherwise temporary only")
     parser.add_argument("--include-v6", action="store_true", help="also verify the held extended async v6 application")
+    parser.add_argument("--include-v7", action="store_true", help="also verify the held v6 and watchdog v7 applications")
     args = parser.parse_args()
     check_manifest(HERE)
     # The existing bootstrap manifest pins repository LF text. Windows worktrees
@@ -67,10 +68,14 @@ def main():
         async_dir.mkdir()
         first_stage = first(first_dir)
         results = {"first-staged": first_stage, "source-async": async_app(async_dir, first_stage)}
-        if args.include_v6:
+        if args.include_v6 or args.include_v7:
             sustained_dir = Path(scratch) / "source-async-v6"
             sustained_dir.mkdir()
-            results["source-async-v6"] = async_app(sustained_dir, first_stage, sustained=True)
+            results["source-async-v6"] = async_app(sustained_dir, first_stage, runtime_version=6)
+        if args.include_v7:
+            watchdog_dir = Path(scratch) / "source-async-v7"
+            watchdog_dir.mkdir()
+            results["source-async-v7"] = async_app(watchdog_dir, first_stage, runtime_version=7)
         receipts = {name: check_profile(name, built, expected[name]) for name, built in results.items()}
         if args.output:
             args.output.mkdir()

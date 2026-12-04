@@ -136,5 +136,57 @@
       ],
       "native_v6_limit_controls": "pass"
     }
+  },
+  "source-async-v7": {
+    "sha256": {
+      "Mini-G22.bin": "773743b2615b7f00e91edf479f056766a9c11102a75b5532324c16ea155b246f",
+      "Mini-G22.txt": "c321068435311db43250bc8632f670bbc5082ad5bc40580fd36fb27b99ef43bc",
+      "Mini-G22-Loader.bin": "cc592d594061067830872078cd8e3854a04c113af011fb104b6b01ec7bd6a866",
+      "Mini-G22-Loader.txt": "a1c88b21fb138edf6206a4e2b0404de7cc651ecc636a5326a0860c06d342f383",
+      "app.elf": "576b1c540d5316a8d846a4c482da29b84460daee41b0bab24ea806a40feb6895",
+      "app.code": "e227e6e8e8844503f2150938ea91b285e90e71449efad5cf0dd25b2858a9ed8e"
+    },
+    "validation": {
+      "offline_only": true,
+      "cold_boot_qualified": false,
+      "async_max_work": 64,
+      "app_start": "0x10000",
+      "app_end": "0x13ab8",
+      "session_end": "0x4664",
+      "crc_quartet": [
+        "a3e25ea4",
+        "8498c803",
+        "2c00f8e9",
+        "f51438fe"
+      ],
+      "native_packet_count": 3900,
+      "initializer_exact_mock_transactions": 1368,
+      "initializer_trace_sha256": "1e794454530226d50785590d091998c612b14c98dacea8d07a6a5c8f3bc27480",
+      "async_exact_mock_transactions": 6006,
+      "async_trace_sha256": "2f1effe7d83eec3f35a0aa3f303c463133376b53af78b5030198e9f7f577c0c7",
+      "bootstrap_mock_rails_clocks_adc": "pass",
+      "source_reference_adc_conversion_inputs": 4093,
+      "source_a4_mock_cases": [
+        "exact",
+        "wrong CRC",
+        "incomplete",
+        "trailing byte",
+        "TX never ready"
+      ],
+      "runtime_profile": "async_timer3_sustained_watchdog_v7",
+      "timer_event_cap": 2048,
+      "foreground_turn_cap": 67108864,
+      "watchdog_equal_sample_cap": 6,
+      "watchdog_rescue_cap": 3,
+      "modeled_asic_runs": 64,
+      "modeled_result_reads": 44,
+      "modeled_uart_frame_count": 129,
+      "modeled_uart_byte_count": 1210,
+      "identical_pre_rescue_v6_transactions": 5961,
+      "modeled_rescue_transactions": 45,
+      "modeled_reset_helper_transactions": 9,
+      "modeled_rescue_marker": "0x4ef40001",
+      "native_v7_limit_controls": "pass"
+    }
   }
 }

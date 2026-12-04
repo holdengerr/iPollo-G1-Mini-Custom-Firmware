@@ -75,7 +75,33 @@ def original_timer_runtime(work, source):
     return file
 
 
-def verify(work, hybrid, core, source, flags, tool, command):
+RESET_IO = """
+static uint32_t reset_control = 0x40u;
+uint32_t mcu_read32(uint32_t address)
+{
+    trace(0, address, reset_control);
+    return reset_control;
+}
+void mcu_write32(uint32_t address, uint32_t value)
+{
+    if (address == 0x400000a0u) reset_control = value;
+    trace(1, address, value);
+}
+"""
+
+
+def with_reset(subdir, fixture, initializer, source, flags, tool, command):
+    stub = "void g1_reset_asic_gates(void) { ++resets; }"
+    if fixture.count(stub) != 1:
+        raise ValueError("watchdog reset stub anchor differs")
+    fixture = fixture.replace(stub, "void probe_reset_asic_gates(void);\n"
+                             "void g1_reset_asic_gates(void) { ++resets; probe_reset_asic_gates(); }")
+    command([tool("gcc"), *flags, "-I", str(source), "-Dg1_reset_asic_gates=probe_reset_asic_gates",
+             "-c", str(initializer), "-o", "asic-reset.o"], subdir)
+    return fixture, RESET_IO, ["asic-reset.o", "-Wl,--gc-sections"]
+
+
+def verify(work, hybrid, core, source, flags, tool, command, *, real_reset=False):
     import subprocess
     prefix = ["wsl", "-e"] if os.name == "nt" else []
     init_traces = []
@@ -100,9 +126,13 @@ def verify(work, hybrid, core, source, flags, tool, command):
             if fixture.count(old) != 1:
                 raise ValueError(f"mock fixture anchor drift in {old}")
             fixture = fixture.replace(old, f"static {kind} fixture_{method}(")
-        (subdir / "probe.c").write_bytes((fixture + WRAPPERS).encode("ascii"))
+        extra_code, extra_link = "", []
+        if real_reset:
+            fixture, extra_code, extra_link = with_reset(subdir, fixture, initializer, source, flags, tool, command)
+        (subdir / "probe.c").write_bytes((fixture + WRAPPERS + extra_code).encode("ascii"))
         command([tool("gcc"), *flags, "-O2", "-nostdlib", "-static", "-I", str(core),
-                 "-Wl,-e,_start,--no-relax,--build-id=none", "probe.c", str(core / "async_core.c"), "-o", "probe.elf"], subdir)
+                 "-Wl,-e,_start,--no-relax,--build-id=none", "probe.c", str(core / "async_core.c"),
+                 *extra_link, "-o", "probe.elf"], subdir)
         run = subprocess.run([*prefix, "qemu-riscv32", linux(subdir / "probe.elf")],
                              cwd=subdir, capture_output=True, check=True, timeout=15)
         async_traces.append(run.stdout)
