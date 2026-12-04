@@ -1,0 +1,9 @@
+{
+  "Mini-G22.bin": "38b6d7fe5d1a1b4f4bd24e03cb857346d3ac4b548439ffbf10228ee558e04fef",
+  "Mini-G22.txt": "1f9ab4b9bd0f059b793611ce15692a92ac7b9b94110afb0923b5ea4963ee86ce",
+  "callbacks.code": "367a840526cca79dbf07e82bbbad8f112ee4d388438b49f69c727410d90d269c",
+  "callbacks.disasm.txt": "25202ac8f90b48a22e4ce9709ac501504aa9bdd616c919deabcdab693e7db48a",
+  "callbacks.elf": "0f942917740c77403cdc21ae2f289cefb83da1639c3c49360210a66cd61c2cc5",
+  "validation.json": "ebe79487d7506d18d0633945ced1944c72034697248288cdc5990d2866aaaec3",
+  "LIFECYCLE.json": "bb8c3f8dc24ca771ed25036707c0eaea2a3b007a8b803f9c311330eb2d9ba416"
+}
