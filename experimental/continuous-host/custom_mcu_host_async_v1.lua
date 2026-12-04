@@ -367,6 +367,12 @@ local function async_main()
       assert(now-awaiting_arm_since<=3000000000,"next ARM timeout")
       last_arm_read_ns=now; local word=witness(boot,"next_arm")
       if word==0x4dc10000+awaiting_arm then awaiting_arm=nil; awaiting_arm_since=nil
+      elseif awaiting_arm==2 and word and word>=0x4dd40101 and word<=0x4dd40140 then
+        -- IDLE/gen1 timer service is reachable only after ACK1 set IDLE,
+        -- published DONE1 and published ARM2 in async_accept_ack.
+        emit({event="arm2_obscured_by_idle_timer",monotonic_ns=mono(),
+              value_hex=string.format("%08x",word),timer_event_count=word-0x4dd40100})
+        awaiting_arm=nil; awaiting_arm_since=nil
       elseif word and word~=0x4dc40000+(awaiting_arm-1) and
              word~=0x4dc30000+(awaiting_arm-1) and
              word~=0x4dc20000+(awaiting_arm-1) and
