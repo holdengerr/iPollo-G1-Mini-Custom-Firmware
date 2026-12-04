@@ -9,7 +9,7 @@ This profile isolates the smaller of the two retained stock sensor routines. Sen
 | `0x164d4`, `0x164e0`, `0x164ec` | Write zero to ADC control `0x41200000` and `0x41200014`, then call the software delay with argument 100. |
 | `0x16518`, `0x1651c`, `0x16530` | Read four aligned words from `0x41200010`, add their low ten bits, and call the delay with argument 50 after each sample. |
 | `0x16554` through `0x16598` | Read the shared calibration word at `0x6fe0`, subtract it with 32-bit wrap, and apply the original unsigned conversion sequence. |
-| `0x165a8`, `0x165b8`, `0x165c8` | Restore ADC control value 5, subtract ten times unsigned trim `0x6fe8), and add ten times unsigned trim `0x6fe9`. Pack the final four decimal digits. |
+| `0x165a8`, `0x165b8`, `0x165c8` | Restore ADC control value 5, subtract ten times unsigned trim at `0x6fe8`, and add ten times unsigned trim at `0x6fe9`. Pack the final four decimal digits. |
 
 The hour-v8 stage caller uses this BCD for CMD03 and work admission. Invalid packed BCD invokes the existing clock-gate callback and vetoes RUN. The invalid-BCD control injects a bad value after return to audit the retained caller; it is not an expected output of the arithmetic path. The separate Sensor1 protection caller and its overtemperature policy remain original. The acquisition routine contains no ADC-ready poll or software recovery for a blocked read. The replay checks interruption at all four ADC sample positions and leaves the same original prefix of operations.
 
