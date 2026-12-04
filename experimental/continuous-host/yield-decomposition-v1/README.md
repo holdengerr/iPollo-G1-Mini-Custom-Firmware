@@ -34,8 +34,8 @@ different reset cadence, run continuity, latch loss, or unmeasured clock effects
 
 ## Next firmware hypothesis
 
-Stock-equivalent **short-recovery** reset-spin duration is a bounded candidate
-after the transport retry is qualified, but it is **not yet the strongest
+Stock-equivalent **short-recovery** reset-spin duration is a bounded candidate,
+but it is **not yet the strongest
 next live performance test**. Exact instruction replay counted 913 versus 408
 instructions at spin argument 100, and 90,013 versus 40,008 at argument
 10,000 for stock versus linked custom helper. The duration difference is real
@@ -52,10 +52,11 @@ improves or worsens yield. Repeating a 20-minute spin screen without known
 rescue exposure could return a no-effect result that does not test the
 hypothesis.
 
-The bounded experiment sequence is therefore: qualify the result-retry
-transport on one controlled fault, observe or establish rescue exposure with
-the unchanged hour-v8 candidate, then compare a rescue-only stock-spin body
-under matched host policy. Keep original thermal and three-rescue limits. The
+The bounded experiment sequence is therefore: observe or establish rescue
+exposure with the unchanged hour-v8 candidate, then compare a rescue-only
+stock-spin body under matched host policy. The isolated result-retry fixture
+is optional and does not gate this development path. Keep original thermal
+and three-rescue limits. The
 factory bootstrap remains a separate blocker: the source-built loader and
 application exist, but no observed boot selection path excludes earlier stock
 application execution. No host-policy source edit is justified by this timing
