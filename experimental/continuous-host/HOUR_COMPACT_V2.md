@@ -1,5 +1,7 @@
 # Compact 60-minute host source
 
+Relay cleanup closes the host-owned FIFO and waits for the native relay's exit sentinel, emitted only after its worker has been reaped. Relay files are removed only after that confirmation. The host never kills an unqualified PID; if retirement cannot be confirmed, it stops and preserves the files for operator review.
+
 `custom_mcu_host_async_supervised60_compact_v2.lua` is a separate **physically untested** successor to the 60-minute source candidate. It preserves the hour-v8 wire contract, lane-one work, prompt ACK, exact proof gate, pool response logging, prior-work height/grace policy, duplicate suppression, pool reconnection quarantine, exact ARM next-work permit, 240-generation and 3600-second caps. It is not an active miner package.
 
 The compact source writes exact fixed-width CMD00, CMD01, CMD04 and CMD05 bytes to append-only ledgers and records SHA-256, generation and pool identity in JSON events. It reuses temporary native-verifier files and removes routine witness transcript files after decoding. Successful ARM and failed native-reader raw transcripts go to one selected ledger. All received UART bytes remain in the bounded raw UART ledger. `tcp_relay_hour_compact.c` inherits the five-second dial alarm and positive worker reaping, and caps each pool connection's output at 256 KiB. The separate monotonic hour supervisor remains unchanged.

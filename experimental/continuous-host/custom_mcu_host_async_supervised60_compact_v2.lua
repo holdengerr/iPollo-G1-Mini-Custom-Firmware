@@ -226,11 +226,23 @@ local function result_json(id,job,result)
                        id,nonce,table.concat(pow,","),job.height,job.job_id)
 end
 local function cleanup(st)
-  if st then
-    pcall(function() st.writer:close() end)
-    os.execute("kill $(cat " .. q(st.pidf) .. " 2>/dev/null) >/dev/null 2>&1 || true")
-    os.remove(st.inf); os.remove(st.outf); os.remove(st.pidf)
+  if not st then return true end
+  pcall(function() st.writer:close() end)
+  local marker="G1_RELAY_EXIT_V1\n"
+  for attempt=1,4 do
+    local f=io.open(st.outf,"rb")
+    local raw=f and (f:read("*a") or "") or ""
+    if f then f:close() end
+    if raw:sub(-#marker)==marker then
+      assert(os.remove(st.inf) and os.remove(st.outf) and os.remove(st.pidf),
+             "retired relay file cleanup failed")
+      return true
+    end
+    if attempt<4 then os.execute("sleep 1") end
   end
+  emit({event="relay_retirement_unconfirmed",monotonic_ns=mono(),
+        output_file=st.outf,pid_file=st.pidf})
+  return false
 end
 -- Separately versioned asynchronous policy under offline test.
 local function async_main()
@@ -344,7 +356,7 @@ local function async_main()
               reason="pool_reconnect_before_response"})
         pending[id]=nil
       end
-      cleanup(st); ACTIVE_ST=nil
+      assert(cleanup(st),"relay retirement unconfirmed on reconnect"); ACTIVE_ST=nil
       latest=nil; pool_generation=pool_generation+1
       emit({event="pool_reconnect",monotonic_ns=mono(),pool_generation=pool_generation,
             reason="relay_exit"})
@@ -494,7 +506,7 @@ local function async_main()
   end
   assert(#tracked>=max_work and not current and next(pending)==nil,"bounded_window_expired")
   uart_raw:close(); ACTIVE_UART_RAW=nil; serial:close(); ACTIVE_SERIAL=nil
-  cleanup(st); ACTIVE_ST=nil
+  assert(cleanup(st),"relay retirement unconfirmed at run end"); ACTIVE_ST=nil
   emit({event="run_end",monotonic_ns=mono(),wall_watts=json.null})
 end
 local ok,err=pcall(async_main)
