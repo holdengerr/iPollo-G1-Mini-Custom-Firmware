@@ -1,4 +1,4 @@
-"""Reproduce both held G22 packages from the custom-firmware checkout's source only."""
+"""Reproduce held G22 packages from the custom-firmware checkout's source only."""
 
 import argparse
 from hashlib import sha256
@@ -18,11 +18,14 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def check_manifest(directory):
+def check_manifest(directory, *, checkout_text=False):
     for line in (directory / "SOURCE_SHA256SUMS").read_text(encoding="ascii").splitlines():
         expected, path = line.split("  ", 1)
         candidate = directory / path
-        if digest(candidate.read_bytes()) != expected:
+        data = candidate.read_bytes()
+        if checkout_text:
+            data = data.replace(b"\r\n", b"\n")
+        if digest(data) != expected:
             raise ValueError(f"source digest differs: {candidate}")
 
 
@@ -47,9 +50,12 @@ def write_profile(output, built):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="new directory for verified artifacts, otherwise temporary only")
+    parser.add_argument("--include-v6", action="store_true", help="also verify the held extended async v6 application")
     args = parser.parse_args()
     check_manifest(HERE)
-    check_manifest(BOOTSTRAP)
+    # The existing bootstrap manifest pins repository LF text. Windows worktrees
+    # can check out its headers, linker scripts and Python files with CRLF.
+    check_manifest(BOOTSTRAP, checkout_text=True)
     if digest(LOADER_SOURCE.read_bytes()) != NATIVE_LOADER_SHA:
         raise ValueError("native loader source differs from the verified parser and write-loop baseline")
     expected = json.loads((HERE / "expected.json").read_bytes())
@@ -61,6 +67,10 @@ def main():
         async_dir.mkdir()
         first_stage = first(first_dir)
         results = {"first-staged": first_stage, "source-async": async_app(async_dir, first_stage)}
+        if args.include_v6:
+            sustained_dir = Path(scratch) / "source-async-v6"
+            sustained_dir.mkdir()
+            results["source-async-v6"] = async_app(sustained_dir, first_stage, sustained=True)
         receipts = {name: check_profile(name, built, expected[name]) for name, built in results.items()}
         if args.output:
             args.output.mkdir()

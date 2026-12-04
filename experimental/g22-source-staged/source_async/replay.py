@@ -75,7 +75,7 @@ def original_timer_runtime(work, source):
     return file
 
 
-def verify(work, hybrid, source, flags, tool, command):
+def verify(work, hybrid, core, source, flags, tool, command):
     import subprocess
     prefix = ["wsl", "-e"] if os.name == "nt" else []
     init_traces = []
@@ -101,11 +101,12 @@ def verify(work, hybrid, source, flags, tool, command):
                 raise ValueError(f"mock fixture anchor drift in {old}")
             fixture = fixture.replace(old, f"static {kind} fixture_{method}(")
         (subdir / "probe.c").write_bytes((fixture + WRAPPERS).encode("ascii"))
-        command([tool("gcc"), *flags, "-O2", "-nostdlib", "-static", "-I", str(hybrid),
-                 "-Wl,-e,_start,--no-relax,--build-id=none", "probe.c", str(hybrid / "async_core.c"), "-o", "probe.elf"], subdir)
+        command([tool("gcc"), *flags, "-O2", "-nostdlib", "-static", "-I", str(core),
+                 "-Wl,-e,_start,--no-relax,--build-id=none", "probe.c", str(core / "async_core.c"), "-o", "probe.elf"], subdir)
         run = subprocess.run([*prefix, "qemu-riscv32", linux(subdir / "probe.elf")],
                              cwd=subdir, capture_output=True, check=True, timeout=15)
         async_traces.append(run.stdout)
+        (subdir / "async.trace").write_bytes(run.stdout)
     if init_traces[0] != init_traces[1] or len(init_traces[0].splitlines()) < 838:
         raise ValueError("hybrid/source initializer trace differs")
     if async_traces[0] != async_traces[1] or len(async_traces[0]) < 1000 or len(async_traces[0]) % 12:

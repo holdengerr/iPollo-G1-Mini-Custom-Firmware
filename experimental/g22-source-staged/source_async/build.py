@@ -1,4 +1,4 @@
-"""Rebuild the separate held all-source G22 async-v3 path, without device access."""
+"""Build held source-owned G22 applications with pinned async v3 or v6 runtime."""
 
 import json
 from pathlib import Path
@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BOOT = ROOT / "experimental/g22-bootstrap"
 HYBRID = HERE / "reference"
+SUSTAINED = HERE / "reference_v6"
 STAGED = HERE.parent / "first_staged"
 TOOLS = runpy.run_path(str(STAGED / "build.py"))
 COMMON = TOOLS["COMMON"]
@@ -24,7 +25,7 @@ def replace(source, substitutions):
     return data.encode("ascii")
 
 
-def transform(work):
+def transform(work, reference):
     (work / "boot_entry.S").write_bytes(replace(BOOT / "src/app_entry.S", [
         (".global _start\n_start:", ".global boot_entry\nboot_entry:")]))
     (work / "boot_main.c").write_bytes(replace(BOOT / "src/boot_main.c", [
@@ -42,7 +43,7 @@ def transform(work):
               f"extern {kind} {replacement}(void);\n"
               f"static {kind} {name}(void) {{ {'return ' if kind != 'void' else ''}{replacement}(); }}")
              for kind, name, replacement, address in replacements]
-    (work / "async_runtime.c").write_bytes(replace(HYBRID / "async_runtime.c", pairs))
+    (work / "async_runtime.c").write_bytes(replace(reference / "async_runtime.c", pairs))
 
 
 def build_app(work):
@@ -91,16 +92,20 @@ def pack(work, text, staged):
     return crcs, expected_writes
 
 
-def build(work, staged):
-    transform(work)
+def build(work, staged, sustained=False):
+    reference = SUSTAINED if sustained else HYBRID
+    transform(work, reference)
     text, symbols = build_app(work)
     crcs, writes = pack(work, text, staged)
     verify = runpy.run_path(str(HERE / "replay.py"))["verify"]
-    receipts = verify(work, HYBRID, BOOT / "src", FLAGS, tool, cmd)
-    metadata = {"offline_only": True, "cold_boot_qualified": False, "async_max_work": 8,
+    receipts = verify(work, reference, HYBRID, BOOT / "src", FLAGS, tool, cmd)
+    metadata = {"offline_only": True, "cold_boot_qualified": False, "async_max_work": 64 if sustained else 8,
                 "app_start": "0x10000", "app_end": hex(symbols["app_code_end"]),
                 "session_end": hex(symbols["session_end"]), "crc_quartet": crcs,
                 "native_packet_count": writes, **receipts}
+    if sustained:
+        metrics = runpy.run_path(str(HERE / "v6_trace.py"))
+        metadata.update(metrics["verify_v6"](work, reference, cmd))
     (work / "validation.json").write_bytes((json.dumps(metadata, indent=2) + "\n").encode())
     names = ("app.elf", "app.map", "app.code", "app.disasm.txt", "Mini-G22.bin", "Mini-G22.txt",
              "Mini-G22-Loader.bin", "Mini-G22-Loader.txt", "validation.json")

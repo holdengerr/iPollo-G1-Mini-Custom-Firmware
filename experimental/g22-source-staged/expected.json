@@ -1,0 +1,140 @@
+{
+  "first-staged": {
+    "sha256": {
+      "Mini-G22.bin": "99aede8afe7a91d207309f03552a252efe16f6039fcb939ee170387a0d547288",
+      "Mini-G22.txt": "6e9c8681efb5a4d904d84d0d4dc37ef2d022474534abee635fb33b1074e6b37f",
+      "Mini-G22-Loader.bin": "cc592d594061067830872078cd8e3854a04c113af011fb104b6b01ec7bd6a866",
+      "Mini-G22-Loader.txt": "a1c88b21fb138edf6206a4e2b0404de7cc651ecc636a5326a0860c06d342f383",
+      "app.elf": "2894a030a5a7d903a09e87e9802c1c1136387ffade0c03bb388d8213d64b4439",
+      "app.code": "bcdf7915590323770ab20f742a1d84ab852c5cb35a4c5503e5b6e4ae8f792e47",
+      "loader.code": "15c2a5f4f50d4ef925e8cd39dfbc94a1510406ebec1414a7b624e07c134a39f8",
+      "loader.elf": "89c494c98e14bfd4623efdd3f8c5d614f2951b1982a75f289709c77e2431413a"
+    },
+    "validation": {
+      "offline_only": true,
+      "native_loader_source_sha256": "19f4163f38e47394954518aec10088d13dfd7b6d6b32d5539a8a2da3db827d91",
+      "raw_proposals_rejected_before_transfer": true,
+      "word_crc_quartet": [
+        "add386f2",
+        "8498c803",
+        "2c00f8e9",
+        "f51438fe"
+      ],
+      "mock_wire_writes": 157,
+      "rv32_replay": {
+        "complete": {
+          "park_pc": "0x10038",
+          "instructions": 160991,
+          "witness": "674c1101",
+          "lowest_stack_store": "0x1ff3c"
+        },
+        "direct-app": {
+          "park_pc": "0x10038",
+          "instructions": 9,
+          "witness": "674c1102",
+          "lowest_stack_store": null
+        },
+        "corrupt-token": {
+          "park_pc": "0x10038",
+          "instructions": 160990,
+          "witness": "674c1102",
+          "lowest_stack_store": "0x1ff3c"
+        },
+        "bad-count": {
+          "park_pc": "0x105c",
+          "instructions": 120107,
+          "witness": "674c1104",
+          "lowest_stack_store": "0x1ff3c"
+        }
+      }
+    }
+  },
+  "source-async": {
+    "sha256": {
+      "Mini-G22.bin": "db43fe78dec5e657eb2a992a1426eaca846d7da3fc6c97cb308eaa195fd586c9",
+      "Mini-G22.txt": "2b8134e6c2b9a316608a632b9ed86d4781e181f47648a89c5178c5641aa72ce0",
+      "Mini-G22-Loader.bin": "cc592d594061067830872078cd8e3854a04c113af011fb104b6b01ec7bd6a866",
+      "Mini-G22-Loader.txt": "a1c88b21fb138edf6206a4e2b0404de7cc651ecc636a5326a0860c06d342f383",
+      "app.elf": "5e171d2595348ff17a9e39b5fd5baf301e5f629a01c3d2ab06f821ab6b5ee3b0",
+      "app.code": "142d768feb07b2d0aaa42a227813d96a02b381eef0383bc6c68738e27b66f890"
+    },
+    "validation": {
+      "offline_only": true,
+      "cold_boot_qualified": false,
+      "async_max_work": 8,
+      "app_start": "0x10000",
+      "app_end": "0x13964",
+      "session_end": "0x4660",
+      "crc_quartet": [
+        "64f2f84e",
+        "8498c803",
+        "2c00f8e9",
+        "f51438fe"
+      ],
+      "native_packet_count": 3815,
+      "initializer_exact_mock_transactions": 1368,
+      "initializer_trace_sha256": "1e794454530226d50785590d091998c612b14c98dacea8d07a6a5c8f3bc27480",
+      "async_exact_mock_transactions": 1017,
+      "async_trace_sha256": "cadb4453841110b0ce416238570b120c6de47a4c4fc8565c2e7e3d8ac31a8c68",
+      "bootstrap_mock_rails_clocks_adc": "pass",
+      "source_reference_adc_conversion_inputs": 4093,
+      "source_a4_mock_cases": [
+        "exact",
+        "wrong CRC",
+        "incomplete",
+        "trailing byte",
+        "TX never ready"
+      ]
+    }
+  },
+  "source-async-v6": {
+    "sha256": {
+      "Mini-G22.bin": "4029021bc2ed9bcb02b50c81cce0db69a4a3e933a2ea8696619aa71c8e26d76b",
+      "Mini-G22.txt": "e838336af1a34873b4b2527bd478c8a2b106500efece8058e98451741d2915df",
+      "Mini-G22-Loader.bin": "cc592d594061067830872078cd8e3854a04c113af011fb104b6b01ec7bd6a866",
+      "Mini-G22-Loader.txt": "a1c88b21fb138edf6206a4e2b0404de7cc651ecc636a5326a0860c06d342f383",
+      "app.elf": "a13e68ea3e5330b1a5d45d48497214f94e6166f4f680e78b022195e27ea76614",
+      "app.code": "4ab50a4ac1419dc8dbf706e15c64b1a2330c55d5ed3fe26c9fc18180ffda09af"
+    },
+    "validation": {
+      "offline_only": true,
+      "cold_boot_qualified": false,
+      "async_max_work": 64,
+      "app_start": "0x10000",
+      "app_end": "0x1399c",
+      "session_end": "0x4660",
+      "crc_quartet": [
+        "ce171cf3",
+        "8498c803",
+        "2c00f8e9",
+        "f51438fe"
+      ],
+      "native_packet_count": 3829,
+      "initializer_exact_mock_transactions": 1368,
+      "initializer_trace_sha256": "1e794454530226d50785590d091998c612b14c98dacea8d07a6a5c8f3bc27480",
+      "async_exact_mock_transactions": 5961,
+      "async_trace_sha256": "374581ce0ea6fa8d5a05bec6d056400f0de74edd3fa65b66fcf29ab04309fbfd",
+      "bootstrap_mock_rails_clocks_adc": "pass",
+      "source_reference_adc_conversion_inputs": 4093,
+      "source_a4_mock_cases": [
+        "exact",
+        "wrong CRC",
+        "incomplete",
+        "trailing byte",
+        "TX never ready"
+      ],
+      "runtime_profile": "async_timer3_sustained_v6",
+      "timer_event_cap": 2048,
+      "foreground_turn_cap": 67108864,
+      "modeled_asic_runs": 64,
+      "modeled_result_reads": 44,
+      "modeled_uart_frame_count": 129,
+      "modeled_uart_byte_count": 1210,
+      "modeled_v6_timer_decoder_counts": [
+        256,
+        1024
+      ],
+      "native_v6_limit_controls": "pass"
+    }
+  }
+}
