@@ -1,0 +1,7 @@
+# Post-validation READY recheck
+
+This is an offline G22 MCU source candidate, copied from the independently reviewed `outputs/parallel-engineering/mcu-continuous-v3` workstream. Its reproducible packed image and exact disassembly remain in that workspace. The image SHA-256 is `9260bdd7836026f000ec1923d040d8c350ab3765f2839b1451674b8eafa75f70` (92,664 bytes); the first 85,520 bytes match the v2 image. It has not run on the miner and still retains the stock application prefix and loader dependency.
+
+When a complete replacement CMD00 arrives while old work is active, v2 checks ASIC READY before validating the frame and applying the thermal gate. V3 checks READY once more after those steps and before changing work identity or staging. If READY rose between the checks, it reads the old proof, clears READY, sends the old CMD04, and waits for the host's exact ACK, ARM observation and byte-identical work replay. The hosted replay proves this modeled path preserves the old work and avoids a new RUN strobe. The second read does not make READY-to-RUN atomic: READY can rise after it, and physical read timing and side effects remain unqualified.
+
+Run `python -B test.py` here for the native hosted backend test. The full deterministic build, package manifest and independent review are in `outputs/parallel-engineering/mcu-continuous-v3/`. Do not combine this source with a job policy or clock/rail change in an initial hardware screen.

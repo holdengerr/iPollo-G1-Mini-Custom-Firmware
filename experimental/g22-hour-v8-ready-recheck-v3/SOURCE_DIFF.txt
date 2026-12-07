@@ -1,0 +1,186 @@
+diff --git a/../mcu-continuous-v2/async_core.c b/async_core.c
+index 6cd4a6d..3de9cc5 100644
+--- a/../mcu-continuous-v2/async_core.c
++++ b/async_core.c
+@@ -39,6 +39,8 @@ static bool fail(struct async_core *core)
+     return false;
+ }
+ 
++static bool capture_ready_result(struct async_core *core);
++
+ void async_init(struct async_core *core, const struct async_ops *ops)
+ {
+     core->phase = ASYNC_IDLE;
+@@ -48,6 +50,7 @@ void async_init(struct async_core *core, const struct async_ops *ops)
+     core->ops.stage_run = ops->stage_run;
+     core->ops.work_accept_reply = ops->work_accept_reply;
+     core->ops.ready = ops->ready;
++    core->ops.ready_snapshot = ops->ready_snapshot;
+     core->ops.collect = ops->collect;
+     core->ops.send = ops->send;
+     core->ops.thermal_ok = ops->thermal_ok;
+@@ -62,11 +65,20 @@ bool async_accept_work(struct async_core *core, uint32_t generation,
+     if (core->phase == ASYNC_FAULT || core->phase == ASYNC_ACK_PENDING ||
+         !generation || generation != core->generation + 1 || !valid_work(work))
+         return false;
+-    if (!core->ops.stage_run || !core->ops.work_accept_reply || !core->ops.ready || !core->ops.collect ||
++    if (!core->ops.stage_run || !core->ops.work_accept_reply || !core->ops.ready ||
++        !core->ops.ready_snapshot || !core->ops.collect ||
+         !core->ops.send || !core->ops.thermal_ok)
+         return fail(core);
+     if (!core->ops.thermal_ok(core->ops.context))
+         return fail(core);
++    /* The complete-frame snapshot precedes CRC validation and this thermal
++     * check. Recheck immediately before replacing the old generation in
++     * software, while its current work and result attribution are intact. */
++    if (core->phase == ASYNC_RUNNING &&
++        core->ops.ready_snapshot(core->ops.context)) {
++        (void)capture_ready_result(core);
++        return false; /* Host ACKs old CMD04, observes ARM, then replays work. */
++    }
+     if (core->generation != 0) {
+         if (identical(work, core->current, ASYNC_WORK_BYTES))
+             return false; /* Exact replay has no independent origin. */
+diff --git a/../mcu-continuous-v2/async_core.h b/async_core.h
+index 03e8b29..72ee699 100644
+--- a/../mcu-continuous-v2/async_core.h
++++ b/async_core.h
+@@ -16,6 +16,7 @@ struct async_ops {
+     bool (*stage_run)(void *, const uint8_t[ASYNC_WORK_BYTES]);
+     bool (*work_accept_reply)(void *, uint32_t generation);
+     bool (*ready)(void *, bool *);
++    bool (*ready_snapshot)(void *);
+     bool (*collect)(void *, uint8_t[ASYNC_RESULT_BYTES]);
+     bool (*send)(void *, const uint8_t[ASYNC_RESULT_BYTES]);
+     bool (*thermal_ok)(void *);
+diff --git a/../mcu-continuous-v2/async_runtime.c b/async_runtime.c
+index 7d60f33..baf5a29 100644
+--- a/../mcu-continuous-v2/async_runtime.c
++++ b/async_runtime.c
+@@ -340,6 +340,12 @@ static bool ready_once(void *context, bool *ready)
+     return true;
+ }
+ 
++static bool ready_snapshot(void *context)
++{
++    (void)context;
++    return (read32(READY) & 1u) != 0;
++}
++
+ static bool collect(void *context, uint8_t frame[ASYNC_RESULT_BYTES])
+ {
+     struct runtime_state *s = context;
+@@ -452,6 +458,7 @@ void seam_layout_entry_c(void)
+     ops.stage_run = stage_run;
+     ops.work_accept_reply = accept_reply;
+     ops.ready = ready_once;
++    ops.ready_snapshot = ready_snapshot;
+     ops.collect = collect;
+     ops.send = send_result;
+     ops.thermal_ok = thermal_ok;
+diff --git a/../mcu-continuous-v2/test_backend.c b/test_backend.c
+index 48695b1..529f9d1 100644
+--- a/../mcu-continuous-v2/test_backend.c
++++ b/test_backend.c
+@@ -13,6 +13,8 @@ static unsigned write_count, ready_reads, progress_reads, proof_reads, gated, re
+ static uint16_t sensor0_value = 0x1561, sensor1_value = 0x1566;
+ static uint32_t progress_value = 0x12345678u;
+ static uint32_t ready_value;
++static uint32_t ready_sequence[2];
++static unsigned ready_sequence_count, ready_sequence_index;
+ static uint32_t meta2c_value;
+ static uint32_t timer_pending, service_mask = 15, gpio = 0x10e00, timer_control, timer_ack;
+ static uint8_t timer_notice;
+@@ -29,7 +31,12 @@ void async_host_gate_clocks(void) { ++gated; }
+ uint32_t async_host_read32(uint32_t address)
+ {
+     if (address == UART_STATUS) return TX_READY;
+-    if (address == READY) { ++ready_reads; return ready_value; }
++    if (address == READY) {
++        ++ready_reads;
++        if (ready_sequence_index < ready_sequence_count)
++            return ready_sequence[ready_sequence_index++];
++        return ready_value;
++    }
+     if (address == PROGRESS) { ++progress_reads; return progress_value; }
+     if (address == META_2C) return meta2c_value;
+     if (address == TIMER_PENDING) return timer_pending;
+@@ -103,7 +110,7 @@ int main(void)
+     memset(&state, 0, sizeof(state));
+     write_count = ready_reads = progress_reads = proof_reads = 0;
+     struct async_ops ops = {&state, stage_run, accept_reply, ready_once,
+-                            collect, send_result, thermal_ok, event};
++                            ready_snapshot, collect, send_result, thermal_ok, event};
+     async_init(&state.core, &ops);
+     work[0] = 0xff; work[1] = 0x55; work[2] = work[3] = 0;
+     uint16_t input_crc = crc16(work+2, ASYNC_WORK_BYTES-4);
+@@ -343,6 +350,7 @@ int main(void)
+     }
+     assert(proof_reads == 0 && gated == 0 && resets == 0u);
+     assert(progress_reads == 2u); /* No boundary watchdog sample/rescue. */
++    assert(ready_reads == 3u); /* Initial gate, boundary, post-validation recheck. */
+     /* If old READY is high when CMD00 completes, publish the old result and
+      * reject this first copy. After its ACK, the same CMD00 can be replayed. */
+     memset(&state, 0, sizeof(state));
+@@ -377,6 +385,40 @@ int main(void)
+     assert(state.core.phase == ASYNC_RUNNING && state.core.generation == 2);
+     assert(!defer_ready_for_partial_work(&state));
+     assert(proof_reads == 44 && gated == 0);
++    /* READY can rise after the complete-frame snapshot but before the core
++     * replaces its work identity. The second pure snapshot captures the old
++     * proof, with no new work staging or generation mutation. */
++    memset(&state, 0, sizeof(state));
++    write_count = ready_reads = progress_reads = proof_reads = gated = resets = 0;
++    ready_value = 0;
++    ready_sequence_count = ready_sequence_index = 0;
++    async_init(&state.core, &ops);
++    for (unsigned i = 0; i < ASYNC_WORK_BYTES; ++i) consume_byte(&state, work[i]);
++    assert(state.core.phase == ASYNC_RUNNING && state.core.generation == 1);
++    uint8_t old_work[ASYNC_WORK_BYTES];
++    memcpy(old_work, state.core.current, sizeof(old_work));
++    work[10] ^= 0x21;
++    input_crc = crc16(work + 2, ASYNC_WORK_BYTES - 4);
++    work[258] = (uint8_t)(input_crc >> 8); work[259] = (uint8_t)input_crc;
++    unsigned before_replacement = write_count;
++    ready_sequence[0] = 0u;
++    ready_sequence[1] = 1u;
++    ready_sequence_count = 2u;
++    ready_sequence_index = 0u;
++    for (unsigned i = 0; i < ASYNC_WORK_BYTES; ++i) consume_byte(&state, work[i]);
++    assert(ready_sequence_index == 2u && ready_reads == 3u &&
++           state.core.phase == ASYNC_ACK_PENDING);
++    assert(state.core.generation == 1u && proof_reads == 44u &&
++           memcmp(state.core.current, old_work, sizeof(old_work)) == 0);
++    for (unsigned i = before_replacement; i < write_count; ++i)
++        assert(writes[i].address != RUN && writes[i].address != 0x41000090u &&
++               writes[i].address != 0x410002ecu);
++    assert(!state.core.has_previous && !state.core.replacement_unfenced);
++    ready_sequence_count = ready_sequence_index = 0u;
++    for (unsigned i = 0; i < ASYNC_ACK_BYTES; ++i) consume_byte(&state, ack[i]);
++    assert(state.core.phase == ASYNC_IDLE && state.core.generation == 1u);
++    for (unsigned i = 0; i < ASYNC_WORK_BYTES; ++i) consume_byte(&state, work[i]);
++    assert(state.core.phase == ASYNC_RUNNING && state.core.generation == 2u);
+     /* Truncated frames have a finite arbitration window. */
+     state.expected_length = ASYNC_WORK_BYTES; state.input_count = 64u;
+     for (unsigned i = 0; i < 8u; ++i) assert(defer_ready_for_partial_work(&state));
+diff --git a/../mcu-continuous-v2/build.py b/build.py
+index 3395fa4..c9ba13a 100644
+--- a/../mcu-continuous-v2/build.py
++++ b/build.py
+@@ -25,7 +25,7 @@ from test_rv32_owner_probe import FROZEN, run
+ from test_seam_layout import read_symbols
+ 
+ RUNTIME = PARENT.parents[1] / "g1mini-mcu-reconstruction-05-runtime" / "src"
+-STEM = "a4-async-hour-v8-proof-preserving-replacement-v2"
++STEM = "a4-async-hour-v8-ready-recheck-v3"
+ ENTRY = 0x17e10
+ HOOK = 0x14ea0
+ LATE_HOOK = 0x14edc
+@@ -118,6 +118,7 @@ def build(area):
+             "hardware_qualified": False,
+         },
+         "complete_work_pre_stage_ready_snapshot": True,
++        "post_validation_pre_commit_ready_recheck": True,
+         "ready_low_skips_progress_watchdog": True,
+         "ready_high_uses_core_result_capture": True,
+         "app_sha256": sha256(image).hexdigest(), "app_code_end": hex(end),
