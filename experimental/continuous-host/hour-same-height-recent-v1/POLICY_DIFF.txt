@@ -1,0 +1,75 @@
+diff --git a/outputs/parallel-engineering/host-continuous-v2/custom_mcu_host_integrated_v2.lua b/outputs/parallel-engineering/host-policy-v1/custom_mcu_host_same_height_recent_v1.lua
+index 397f314..feefce1 100644
+--- a/outputs/parallel-engineering/host-continuous-v2/custom_mcu_host_integrated_v2.lua
++++ b/outputs/parallel-engineering/host-policy-v1/custom_mcu_host_same_height_recent_v1.lua
+@@ -23,6 +23,10 @@ local function mono()
+   local f = assert(io.open("/proc/uptime")); local s = f:read("*l"); f:close()
+   return math.floor(assert(tonumber((s or ""):match("^(%S+)"))) * 1000000000)
+ end
++local function same_height_recent_allowed(work_age_ns,replacement_age_ns)
++  return work_age_ns>=0 and work_age_ns<=60000000000 and
++         replacement_age_ns>=0 and replacement_age_ns<=1000000000
++end
+ local event_bytes=0
+ local function emit(e)
+   e.run_id = e.run_id or RUN_ID
+@@ -361,7 +365,12 @@ local function async_main()
+         local j=pool_job(obj.method=="job" and obj.params or
+                          (tostring(obj.id or "")==st.template_id and obj.result or nil))
+         if j then
+-          latest=j; emit({event="pool_job",monotonic_ns=mono(),pool_generation=pool_generation,
++          local job_seen_ns=mono(); local new_key=job_key(j)
++          for _,w in ipairs(tracked) do
++            if w.pool_generation==pool_generation and not w.first_replacement_ns and
++               w.job_key~=new_key then w.first_replacement_ns=job_seen_ns end
++          end
++          latest=j; emit({event="pool_job",monotonic_ns=job_seen_ns,pool_generation=pool_generation,
+                           pool_job_id=j.job_id,height=j.height,difficulty=j.difficulty_text})
+         end
+         local id=tostring(obj.id or "")
+@@ -565,7 +574,9 @@ local function async_main()
+                   matched_generations=(function() local t={} for _,w in ipairs(match) do t[#t+1]=w.generation end return t end)(),
+                   cmd04_sha256=result_hash,proof_sha256=proof_hash})
+             local chosen=#match==1 and match[1] or nil
+-            local reason=nil
++            local reason=nil; local recent_same_height_exception=false
++            local exception_work_age_ns=nil; local exception_replacement_age_ns=nil
++            local exception_decision_ns=nil; local exception_first_replacement_ns=nil
+             if not chosen then reason=#match==0 and "no_exact_match" or "ambiguous_generation"
+             elseif not chosen.sensor_first or
+                    frame:sub(181,182)~=chosen.sensor_first:sub(5,6) or
+@@ -575,13 +586,33 @@ local function async_main()
+             elseif chosen.pool_generation~=pool_generation then reason="pool_generation_changed"
+             elseif not latest or chosen.job.height~=latest.height then reason="stale_height"
+             elseif chosen.job_key~=job_key(latest) and mono()-chosen.sent_ns>grace_ns then
+-              reason="same_height_grace_expired" end
++              local decision_ns=mono()
++              local work_age_ns=decision_ns-chosen.sent_ns
++              local replacement_age_ns=chosen.first_replacement_ns and
++                                       decision_ns-chosen.first_replacement_ns or -1
++              if same_height_recent_allowed(work_age_ns,replacement_age_ns) then
++                recent_same_height_exception=true
++                exception_work_age_ns=work_age_ns
++                exception_replacement_age_ns=replacement_age_ns
++                exception_decision_ns=decision_ns
++                exception_first_replacement_ns=chosen.first_replacement_ns
++              else reason="same_height_grace_expired" end
++            end
+             if seen[signature] then reason="duplicate_result" end
+             if reason then
+               emit({event="result_quarantined",monotonic_ns=mono(),reason=reason,
+                     current_generation=current.generation,cmd04_sha256=result_hash})
+             else
+               seen[signature]=true; local id=tostring(next_submit); next_submit=next_submit+1
++              if recent_same_height_exception then
++                emit({event="same_height_recent_exception",monotonic_ns=mono(),
++                      generation_id=chosen.generation,pool_job_id=chosen.job.job_id,
++                      latest_pool_job_id=latest.job_id,
++                      decision_ns=exception_decision_ns,
++                      first_replacement_ns=exception_first_replacement_ns,
++                      work_age_ns=exception_work_age_ns,
++                      first_replacement_age_ns=exception_replacement_age_ns})
++              end
+               local raw=result_json(id,chosen.job,frame); local submit_ns=mono()
+               assert(st.writer:write(raw,"\n")); assert(st.writer:flush())
+               local p={submit_ns=submit_ns,generation=chosen.generation,pool_generation=chosen.pool_generation,
