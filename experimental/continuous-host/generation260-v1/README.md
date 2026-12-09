@@ -1,0 +1,9 @@
+# Generation 260 host source candidate
+
+This is a separately versioned, offline-qualified Lua host source. It extends the reviewed pool-reply-integrity host with a bounded integer work cap of 260, a four-hour host deadline, full-generation ACK_PENDING decoding from generation 241, and the ARM rescue-bit transition at generation 256. It retains exact-work proof validation, ACK, duplicate, pool-epoch, cooling and rail hooks from its parent. The current physical MCU and wrapper are not qualified to run this file.
+
+The actual ARM Lua host ran under QEMU against a local fake MCU PTY and fake pool. It completed 260 distinct synthetic work identities, results tied to their exact CMD00 frames, ACKs, submissions and fake-pool accepted responses. The host observed exact pending markers at generations 241, 255 and 256. The fixture checks control flow and attribution. It does not produce a mathematically valid Grin proof, contact a real pool, establish ASIC origin or measure physical accepted work.
+
+An earlier source version stopped at generation 184 when its 640 KiB event log filled. This source has a 1 MiB event cap plus 1 KiB for the terminal event. The successful 260-work fixture produced 935,243 event bytes and 214,432 other receipt bytes. Its worst-case bounded ledger subtotal is 1,562,936 bytes before monitor, loader or recovery logs, which exceeds the previous 20-minute wrapper's 1,500 KiB guaranteed growth margin. A new wrapper needs separately verified storage, cooling, monitor, actor and recovery limits. The MCU foreground-turn cap also has no established four-hour wall-time equivalent.
+
+`SOURCE_SHA256SUMS` pins the public Lua and diff bytes. `python -B test_source.py` checks those identities and that only the four listed publication files are present. The private fake-pool transcripts and miner recovery material are not included. No live deployment is authorized by this package.
