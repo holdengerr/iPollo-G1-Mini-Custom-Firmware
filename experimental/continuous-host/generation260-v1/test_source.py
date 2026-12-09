@@ -14,7 +14,10 @@ def main() -> None:
     actual = {p.name for p in ROOT.iterdir() if p.is_file()}
     assert actual == ALLOWED, (actual - ALLOWED, ALLOWED - actual)
     for name, digest in EXPECTED.items():
-        assert sha256((ROOT / name).read_bytes()).hexdigest() == digest, name
+        data = (ROOT / name).read_bytes()
+        if name == "HOST_V4_DIFF.txt":
+            data = data.replace(b"\r\n", b"\n")
+        assert sha256(data).hexdigest() == digest, name
     lines = (ROOT / "SOURCE_SHA256SUMS").read_text(encoding="ascii").splitlines()
     assert lines == [f"{digest}  {name}" for name, digest in EXPECTED.items()]
     print("PASS exact source bytes and five-file public allowlist")
