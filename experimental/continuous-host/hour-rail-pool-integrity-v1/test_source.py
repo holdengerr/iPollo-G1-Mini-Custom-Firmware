@@ -44,7 +44,10 @@ def main() -> None:
     assert {row.split("  ", 1)[1] for row in rows} == ALLOWED - {"SOURCE_SHA256SUMS"}
     for row in rows:
         wanted, name = row.split("  ", 1)
-        assert sha256((HERE / name).read_bytes()).hexdigest() == wanted, name
+        # Git may check out text=auto members with CRLF on Windows. The two
+        # executable Lua sources were already checked byte for byte above.
+        canonical = (HERE / name).read_bytes().replace(b"\r\n", b"\n")
+        assert sha256(canonical).hexdigest() == wanted, name
     print("PASS exact source delta, six-file publication allowlist, no raw/private artifacts")
 
 
