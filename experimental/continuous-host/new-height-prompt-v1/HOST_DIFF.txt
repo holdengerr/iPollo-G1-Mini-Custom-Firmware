@@ -1,0 +1,21 @@
+--- frozen-V6-host
++++ host-yield-next-v1
+@@ -885,8 +885,7 @@
+       elseif distinct_ok then
+         if current.job_key~=job_key(latest) then
+           local normal_ready=now-current.sent_ns>=min_dwell_ns
+-          local prompt_height=current.opportunistic_renewal and
+-                              current.pool_generation==pool_generation and
++          local prompt_height=current.pool_generation==pool_generation and
+                               latest.height>current.job.height and not normal_ready
+           if prompt_height then
+             while #prompt_times>0 and now-prompt_times[1]>=60000000000 do
+@@ -900,7 +899,7 @@
+                              (not prior_prompt or now-prior_prompt>=prompt_interval_ns)
+           if prompt_ready then
+             prompt_times[#prompt_times+1]=now
+-            dispatch(latest,"new_height_after_renewal")
++            dispatch(latest,"new_height_prompt")
+           elseif normal_ready then dispatch(latest,"changed_job") end
+         elseif now-current.sent_ns>=refresh_ns then dispatch(latest,"no_proof_refresh") end
+       end
