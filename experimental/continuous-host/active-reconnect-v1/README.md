@@ -1,0 +1,11 @@
+# Active-work same-job reconnect continuity
+
+This **source-only** candidate extends the exact public [higher-height prompt host](../new-height-prompt-v1/). After a clean pool relay exit, the host can log in again and receive the complete same job while an old-session work item is still active. The frozen source then leaves that work running: the `distinct_ok` gate blocks replacement, while proof policy quarantines old-session proofs as `pool_generation_changed`. The previously reviewed reconnect path covers a completed work with `current=nil`; this package covers the still-active state.
+
+The new predicate requires an active work item from an older pool epoch, full job-key equality (job ID, height, difficulty and pre-PoW) with the new session, no pending submit and no buffered UART bytes. It dispatches a new seed using the existing `dispatch()` function. All established CMD01, ARM, proof validation, ACK, pool submission, duplicate and quarantine paths remain unchanged. [SOURCE_DIFF.txt](SOURCE_DIFF.txt) is the complete source delta: eight added lines at two insertion sites.
+
+Run `python -B test_source_diff.py` from this directory. It pins the public parent and candidate hashes and reconstructs the candidate byte-for-byte from exactly those two insertions. The candidate SHA-256 is `1193fec2d1da753c201ab6e55bc3594ddb3dafaf94d2b3758b60d2439b5226dd`.
+
+The private research workspace has a separate three-case ARM Lua/QEMU full-host PTY/fake-pool replay: frozen source stalls after an active-work same-job reconnect; this source dispatches replacement work; and an old-session proof after the replacement CMD01 receives an ACK but no pool submit. That fixture uses a synthetic work tag rather than Grin proof mathematics. It establishes only local source behavior. An old proof racing *before* replacement CMD01 remains an integration review question for the existing prior-CMD04 recovery path. No physical miner test or production accepted-work gain is claimed.
+
+This package contains no loader, image, captured private pool data, credential, device address or deployment script. It does not change the MCU, clock, rails or ASIC access. Physical dispatch remains held pending a separately qualified target stage, ownership, cooling, rail, recovery and work-bound pool receipts. The earlier rejected repair action is not a staging route.
