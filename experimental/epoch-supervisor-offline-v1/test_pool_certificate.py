@@ -1,7 +1,6 @@
 """Local synthetic journal format tests; no native helper or target adapter."""
 import contextlib
 import hashlib
-import json
 from pathlib import Path
 import tempfile
 import unittest
