@@ -146,7 +146,6 @@ preflight() {
 	user="$(cfg grin_pool_user "")"
 	[ -x /usr/bin/lua ] || { echo "missing /usr/bin/lua"; return 1; }
 	[ -x /usr/bin/nc ] || { echo "missing /usr/bin/nc"; return 1; }
-	[ -x /usr/bin/custom-serialctl ] || { echo "missing /usr/bin/custom-serialctl"; return 1; }
 	[ -x /usr/bin/custom-mcu-loader ] || { echo "missing /usr/bin/custom-mcu-loader"; return 1; }
 	[ -f "$MINER_SCRIPT" ] || { echo "missing custom miner: $MINER_SCRIPT"; return 1; }
 	[ -c /dev/ttyS1 ] || { echo "missing /dev/ttyS1"; return 1; }
