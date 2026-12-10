@@ -6,3 +6,13 @@
 *.html text eol=lf
 *.md text eol=lf
 *.bat text eol=crlf
+experimental/g22-bootstrap/*.ld text eol=lf
+experimental/g22-bootstrap/*.py text eol=lf
+experimental/g22-bootstrap/SOURCE_SHA256SUMS text eol=lf
+experimental/g22-bootstrap/src/*.h text eol=lf
+experimental/g22-bootstrap/src/*.S text eol=lf
+experimental/g22-bootstrap/tests/*.py text eol=lf
+experimental/g22-bootstrap/tests/reference/*.h text eol=lf
+experimental/g22-bootstrap/**/*.bin -text
+experimental/g22-bootstrap/**/*.elf -text
+experimental/g22-bootstrap/**/*.o -text
