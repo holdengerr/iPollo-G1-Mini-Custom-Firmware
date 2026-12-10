@@ -133,7 +133,7 @@ def compile_loader():
                 "loader_code_crc": f"{crc_loaded_words(code):08x}"}
     (OUT / (stem + ".json")).write_text(json.dumps(metadata, indent=2) + "\n", encoding="ascii")
     (OUT / (stem + ".layout-proposal.txt")).write_text(
-        f"0x00001000\n0x{0x1000 + len(code):08x}\n0x0001e000\n0x0001e000\n",
+        f"0x00001000\n0x{0x1000 + len(code):08x}\n0x0001f000\n0x0001f000\n",
         encoding="ascii")
     return metadata
 

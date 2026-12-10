@@ -8,11 +8,13 @@ From this directory, run `python build.py` and `python tests/run.py`. The build 
 
 | Build | Behavior | SHA-256 |
 | --- | --- | --- |
-| `build/source-loader-unqualified.bin` | Self-built controller setup, CRC publication and jump to app. Host download and first-executable selection unqualified. | `5db1065c3b8e7c767fdd2411f59c698f5c76ba63e388370a5545358a7201084b` |
+| `build/source-loader-unqualified.bin` | Self-built controller setup, CRC publication and jump to app. Host download and first-executable selection unqualified. | `e1fae96180126a4898e9714fba75ad3d840022402c7e3de8267df6a53d3fc3c6` |
 | `build/source-app-bootstrap-held.bin` | Own UART/timer, bounded regulator setup, clock scalars and ADC calibration; publishes held marker `0x4643ee01` and parks before ASIC reset/work. | `70e6937bf2a7d4ec5aff626e23d0dc9333de2d50d2b71cec1d5bf80e352386e2` |
 | `build/source-app-work-unqualified.bin` | Same bootstrap followed by source-built ASIC reset/bank/mode and two serialized work generations with source-built ADC sensor conversion and thermal guard. **Not a live candidate.** | `e1a6783b1c71a12d93b0d374ceb0a9f97901cce9cccd851a89cabc76003ceef3` |
 
 The application code ends at `0x113cc` and `0x14338`; the loader ends at `0x11c0`. The proposed sidecar layouts under `build/` have zero-length initialized data regions. Their acceptance by the host download protocol has **not** been established. ELF, disassembly, maps, metadata and hashes are under `build/`.
+
+The source loader computes the loader-data CRC from `0x1f000`, matching the staged data address. An earlier source revision used `0x1e000`; its zero-length data profile masked the wrong base. The correction changes the loader code image and its hash, while the present zero-word data CRC stays `0xffffffff`. A separate nonzero-data exact-instruction fixture verifies the corrected base; it does not qualify physical boot selection.
 
 ## Bootstrap sequence and limits
 

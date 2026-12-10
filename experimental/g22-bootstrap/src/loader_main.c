@@ -53,7 +53,7 @@ void full_loader_main(void)
     write32(0x4f000200u, crc_words(0x10000u, read32(0x4f000210u)));
     write32(0x4f000204u, crc_words(0x3000u, read32(0x4f000214u)));
     write32(0x4f000208u, crc_words(0x1000u, read32(0x4f000218u)));
-    write32(0x4f00020cu, crc_words(0x1e000u, read32(0x4f00021cu)));
+    write32(0x4f00020cu, crc_words(0x1f000u, read32(0x4f00021cu)));
     write32(0x4f000004u, 0x10e00u);
     ((void (*)(void))(uintptr_t)0x10000u)();
     for (;;) {}
