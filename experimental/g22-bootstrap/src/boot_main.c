@@ -36,7 +36,7 @@ static void init_timer0(void)
     mcu_write32(0x4f000024u, 0x88ca6bffu);
     mcu_write32(0x4f000020u, 3u);
     uint32_t mie_timer = 0x80u;
-    __asm__ volatile("csrs mie, %0\n csrsi mstatus, 8" : : "r"(mie_timer) : "memory");
+    __asm__ volatile("csrw mie, %0\n csrsi mstatus, 8" : : "r"(mie_timer) : "memory");
 }
 
 __attribute__((noipa))
