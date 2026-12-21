@@ -121,3 +121,18 @@ It is intended to include:
 - current stats
 - telemetry snapshot
 - stored miner history buffer
+
+### Fan samples
+
+`fan-samples.txt` reports the latest tachometer sampling window when the optional source-built helper is present. The standard release build still uses the existing helper. A missing record on that build is expected. The collector reads the saved window without starting a sampling loop or changing a fan setting.
+
+- `fresh` includes a window number, age in whole seconds, sampling duration in milliseconds and one row per input. The window number starts over with each helper process.
+- `missing` means there is no sample file. `stale` means the sample ended more than five whole seconds ago. `invalid` and `unavailable` mean the collector could not validate or read the record. Only fresh records include pin data.
+- Each input has 1,000 sample slots. `low` and `high` count valid levels. `pairs` counts consecutive valid readings, including a valid previous reading at the window boundary. `rises` and `falls` count the observed transitions. A missed read breaks the pair. A sampled steady high or low line differs from an unreadable input. Zero rises alone does not identify a stopped fan.
+- `unopened` counts slots without an open input. `seek_failed`, `read_failed` and `malformed` count failed positioning, missing bytes and unexpected bytes. A failed seek and a failed read can share a slot. Subtract low and high counts from 1,000 for the number of invalid slots. The setup flags add 1 for an export failure, 2 for a direction failure and 4 for an invalid initial reading.
+
+These counts are diagnostic only. RPM reporting and existing alarms retain their original behavior, including the possibility that a failed read followed by a high sample registers as a rise in the legacy output. Do not infer safe cooling from the sample record.
+
+For a separate engineering build, set `BUILD_FANTACH_FROM_SOURCE=1` in the release builder environment. This selects the repository source and installs a second entry point named `g1-fan-samples` for read-only reporting. The helper publishes a diagnostic window only with the default RPM output path. Before any deployment, check the resulting image size and sampling cadence on the intended board. The imported helper has a different build and has yet to be matched to this source.
+
+Run `python3 tests/fan-samples.py` on Linux with a sanitizer-capable C compiler for a synthetic check. Set `ARM_CC` to the static ARM Linux compiler path with `qemu-arm` on PATH to compare Cortex-A7 output as well.
