@@ -92,6 +92,13 @@ mkdir -p "$NATIVE_BUILD_DIR"
 	-o "$NATIVE_BUILD_DIR/g1-railmon" \
 	"$REPO_ROOT/src/miner/native/g1-railmon.c"
 
+FANTACH="$SRC_OWRT/usr/bin/custom-fantach"
+if [ "${BUILD_FANTACH_FROM_SOURCE:-0}" = 1 ]; then
+	FANTACH="$NATIVE_BUILD_DIR/custom-fantach"
+	"$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
+		-o "$FANTACH" "$REPO_ROOT/src/miner/native/custom-fantach.c"
+fi
+
 rm -rf "$WORK"
 unsquashfs -q -d "$WORK" "$STOCK_SQFS" || true
 
@@ -218,7 +225,10 @@ install -m 0600 "$OUT/keys/g1mini_openwrt_ed25519.pub" root/.ssh/authorized_keys
 install -m 0600 "$OUT/keys/g1mini_openwrt_ed25519.pub" etc/dropbear/authorized_keys
 
 install -m 0755 "$REPO_ROOT/src/miner/custom-grin-miner.lua" usr/bin/custom-grin-miner.lua
-install -m 0755 "$SRC_OWRT/usr/bin/custom-fantach" usr/bin/custom-fantach
+install -m 0755 "$FANTACH" usr/bin/custom-fantach
+if [ "${BUILD_FANTACH_FROM_SOURCE:-0}" = 1 ]; then
+	ln usr/bin/custom-fantach usr/bin/g1-fan-samples
+fi
 install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-read" usr/bin/custom-mcu-read
 install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-loader" usr/bin/custom-mcu-loader
 install -m 0755 "$SRC_OWRT/usr/bin/custom-pwmctl" usr/bin/custom-pwmctl
