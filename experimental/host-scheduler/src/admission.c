@@ -74,25 +74,25 @@ bool ad_current(const struct admission *a, const struct ad_job *j)
            stored->deadline_ms == j->deadline_ms && !memcmp(j->work, stored->work, GL_WORK);
 }
 
-enum gl_verdict ad_verify(void *ctx, uint32_t session, uint32_t job,
-                          uint32_t id, const uint8_t *proof)
+static enum gl_verdict evaluate(void *ctx, uint32_t session, uint32_t job,
+                          uint32_t id, const uint8_t *proof, bool preview)
 {
     struct admission *a = ctx;
     if (!a || !id || !gl_inner(proof, GL_RESULT)) return GL_INVALID;
     const struct ad_job *j = &a->jobs[job % AD_JOBS];
     if (session == a->link.session && job && job == j->id && !j->started &&
         job == a->link.issued && future(j->deadline_ms, a->now_ms)) {
-        ++a->unconfirmed;
+        if (!preview) ++a->unconfirmed;
         return GL_BUSY;
     }
     if (session != a->link.session || j->id != job || !ad_current(a, j)) {
-        ++a->stale;
+        if (!preview) ++a->stale;
         return GL_STALE;
     }
     /* Observation generation is only a hint. Never relabel an old proof as
      * new merely because READY was first observed after a replacement. */
     if (!g1_stage_d_cycle(j->work, proof)) {
-        ++a->wrong;
+        if (!preview) ++a->wrong;
         return GL_INVALID;
     }
     bool shared = false;
@@ -109,14 +109,27 @@ enum gl_verdict ad_verify(void *ctx, uint32_t session, uint32_t job,
                 shared = true;
                 continue;
             }
-            ++a->ambiguous;
+            if (!preview) ++a->ambiguous;
             return GL_INVALID;
         }
     }
+    if (preview) return GL_ADMITTED;
     enum gl_verdict v = a->commit(a->sink, j, id, proof);
     if (v == GL_ADMITTED) {
         ++a->queued;
         if (shared) ++a->same_assignment;
     }
     return v;
+}
+
+enum gl_verdict ad_verify(void *ctx, uint32_t session, uint32_t job,
+                          uint32_t id, const uint8_t *proof)
+{
+    return evaluate(ctx,session,job,id,proof,false);
+}
+
+bool ad_preview(struct admission *a,uint32_t session,uint32_t job,
+                uint32_t id,const uint8_t *proof)
+{
+    return evaluate(a,session,job,id,proof,true)==GL_ADMITTED;
 }

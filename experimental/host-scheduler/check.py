@@ -54,6 +54,11 @@ def main():
                 *(marked if p == src else p for p in SOURCES), "tests/schedule.c", "-o", exe],
                cwd=BASE, check=True, timeout=90)
         sp.run([*runner, exe], cwd=tmp, check=True, timeout=60)
+        # A separate test double and no poll marker or send wrapper.
+        stage = tmp / "stage"
+        sp.run([cc, *flags, "-DSCHEDULER_FIXTURE", *SOURCES, "tests/stage.c", "-o", stage],
+               cwd=BASE, check=True, timeout=90)
+        sp.run([*runner, stage], cwd=tmp, check=True, timeout=60)
         print("PASS host scheduler")
 
 

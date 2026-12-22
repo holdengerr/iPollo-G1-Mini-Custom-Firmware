@@ -29,4 +29,5 @@ int ad_issue(struct admission *, const uint8_t work[GL_WORK], uint32_t epoch,
 int ad_started(struct admission *, const uint8_t *, size_t);
 bool ad_current(const struct admission *, const struct ad_job *);
 enum gl_verdict ad_verify(void *, uint32_t, uint32_t, uint32_t, const uint8_t *);
+bool ad_preview(struct admission *,uint32_t,uint32_t,uint32_t,const uint8_t *);
 #endif

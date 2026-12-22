@@ -34,6 +34,8 @@ struct nr {
     uint64_t control_by,line_by,serial_by,pool_by,drain_by,frame;
     uint64_t renew_by;
     uint32_t renew_packet;
+    bool rail_stage; /* opt in before first nr_once */
+    uint64_t rail_previewed;
     bool renew_observer; /* opt-in, set before the first query */
     uint64_t query_at,query_frame; /* zero query_at disables opportunities */
     size_t used;

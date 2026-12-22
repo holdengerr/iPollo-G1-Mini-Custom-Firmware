@@ -35,4 +35,5 @@ bool nh_job(struct native_host *, const struct gp_job *, bool clean,
             uint64_t now, uint8_t wire[GL_JOB_SIZE]);
 bool nh_read(struct native_host *, const uint8_t *bytes, size_t n, uint64_t now);
 int nh_process(struct native_host *, uint64_t now, uint8_t ack[GL_META]);
+bool nh_stage(struct native_host *,uint64_t);
 #endif

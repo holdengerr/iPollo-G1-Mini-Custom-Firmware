@@ -42,3 +42,11 @@ The archive accepts the same optional cross toolchain prefix. It deliberately le
 [Fault injection](tests/faults.inc) forces a 13-byte prefix write, expires a deadline during final checks and delivers a superseding job while a launch is being checked. The test marks the first successful input poll in a temporary copy of the reactor. Complete notifications and 14-byte prefixes arrive in the subsequent evidence callback. Neither path can write the old submission immediately. The library build uses the original source without this marker.
 
 The repeated deferral check leaves an earlier sent request outstanding. Two intervening notifications must not extend the original deadline or generate a second submission. Only the already sent request is unknown at expiry. The result-ID retries in this public suite are still in the fast cache. This test does not cover terminal journal lookup after cache displacement.
+
+## Optional storage during core reads
+
+For an asynchronous ledger, setting `rail_stage` on the zero-initialized reactor before service permits one preview of the pending proof per active core read. The default is off. The owner checks input first. The preview can request a local append while serial output waits for the rail reply. Worker completion alone cannot release the row. The normal receiver rechecks eligibility before publishing a verdict, acknowledging the proof or allowing submission.
+
+Preview verifies the proof on the foreground thread. The normal release path can verify it again. A later cutoff, reconnect or expiry can leave a revoked row consuming a ledger slot. A late verification or sync can still miss a deadline, even when bytes reach storage. Keep independent stop and recovery protection in place. No timing allowance changes.
+
+The [storage tests](tests/stage.c) call the helper directly with synthetic work. They check the pending head, receipt cache and accounting before release, then exercise admission, clean replacement, reconnect, expiry, duplicates, invalid and ambiguous results and synchronous storage. They do not exercise the reactor branch or establish physical timing.

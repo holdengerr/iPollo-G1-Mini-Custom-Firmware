@@ -411,6 +411,15 @@ bool nr_once(struct nr *r,unsigned wait)
     if (ready(r,fd,0)<0) return stop(r,NR_IO);
     if (r->used || host(r)->serial.used ||
         ((fd[FROM_UART].revents|fd[POOL].revents)&POLLIN)) return opportunity(r,false);
+    /* Only after complete, quiescent input and successful guard checks.
+     * One preview per active rail read. Normal nh_process still owns the
+     * head, full eligibility recheck, verdict, ACK and release. */
+    if (r->rail_stage && r->gate.serial.core_active && host(r)->count &&
+        r->gate.serial.schedule->authenticated &&
+        r->rail_previewed!=r->gate.serial.rail_start) {
+        r->rail_previewed=r->gate.serial.rail_start;
+        if (!nh_stage(host(r),now(r))) return stop(r,NR_IO);
+    }
     if (want_serial(r)) {
         if (!(fd[TO_UART].revents&POLLOUT)) ++r->stats.serial_pressure;
         else if (!serial_output(r)) return false;

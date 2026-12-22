@@ -307,3 +307,44 @@ int nh_lookup(void *ctx, uint32_t session, uint32_t id, struct gl_receipt *out)
     }
     return GL_ERROR;
 }
+
+/* The normal receiver selects the callback using a private copy of the
+ * receipt cache. A replay, stale ID or cache hit cannot reach this point.
+ * No persistence completion, row publication or ACK is authorized here. */
+static enum gl_verdict preview_head(void *ctx,uint32_t session,uint32_t job,
+                                    uint32_t id,const uint8_t *proof)
+{
+    struct native_host *h=ctx;
+    struct pl_ledger *l=h->ledger;
+    if (!ad_preview(&h->host,session,job,id,proof)) return GL_BUSY;
+    const struct ad_job *j=&h->host.jobs[job%AD_JOBS];
+    if (j->pool!=h->pool.pool || h->pool.generations[job%AD_JOBS]!=job ||
+        !valid(j,id,proof)) return GL_BUSY;
+    struct pl_record row={.job=*j,.proof_id=id};
+    struct locations loc={0};
+    memcpy(row.proof,proof,GL_RESULT);
+    row.verdict=classify(l,&row,&loc);
+    if (row.verdict==GL_ADMITTED && !*loc.id && !start_write(l,&row,loc))
+        l->failed=true;
+    return GL_BUSY;
+}
+
+bool nh_stage(struct native_host *h,uint64_t now)
+{
+    if (!h || !h->armed || !h->checked || !h->pool.pool ||
+        h->serial.now!=now || h->serial.used) return false;
+    struct pl_ledger *l=h->ledger;
+    if (h->failed || pl_failed(l)) return false;
+    if (!l->writer || l->writer->pending || l->count>=l->limit ||
+        !h->count || !h->host.height || h->host.commit!=pl_commit ||
+        h->host.sink!=l) return true;
+    struct gl_host scratch=h->host.link;
+    uint32_t before=h->host.now_ms;
+    h->host.now_ms=(uint32_t)now;
+    uint8_t discard[GL_META];
+    /* No history lookup is needed. Displaced IDs must wait for nh_process. */
+    (void)gl_receive(&scratch,h->pending[h->head],GL_RESULT_SIZE,
+                     preview_head,h,discard);
+    h->host.now_ms=before;
+    return !pl_failed(l);
+}
