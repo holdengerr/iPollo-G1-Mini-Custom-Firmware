@@ -399,6 +399,13 @@ stats = {
   adjacent_duplicate_class_after_reject = 0,
   adjacent_duplicate_class_job_rollover = 0,
   adjacent_duplicate_class_unknown = 0,
+  adjacent_observed_pending = 0,
+  adjacent_observed_accepted = 0,
+  adjacent_observed_rejected = 0,
+  adjacent_observed_unresolved = 0,
+  adjacent_observed_unbound = 0,
+  adjacent_observed_changed_bytes = 0,
+  adjacent_observed_changed_job = 0,
   unknown_result_refreshes = 0,
   no_accept_result_refreshes = 0,
   last_result_refresh_reason = "",
@@ -1780,6 +1787,46 @@ local function main()
     return item
   end
 
+  -- The reader allocates a fresh table for each decoded frame. Keep only
+  -- one contiguous run. Match replies by the pending record's identity.
+  local function observe_adjacent(frame, job, duplicate)
+    local prev = diag_state.adjacent
+    local phase = "unbound"
+    local carry = false
+    if duplicate and prev then
+      local same = #frame == #prev.frame
+      for i = 1, #frame do
+        if frame[i] ~= prev.frame[i] then same = false; break end
+      end
+      if not same then
+        phase = "changed_bytes"
+      elseif prev.generation ~= diag_state.pool_generation or job ~= prev.job then
+        phase = "changed_job"
+      elseif job then
+        carry = true
+        if prev.entry then
+          if prev.reply then phase = prev.reply
+          elseif pending_submit[prev.id] == prev.entry then phase = "pending"
+          else phase = "unresolved" end
+        end
+      end
+    end
+    if duplicate then
+      local key = "adjacent_observed_" .. phase
+      stats[key] = stats[key] + 1
+    end
+    if not carry then
+      diag_state.adjacent = {frame = frame, job = job, generation = diag_state.pool_generation}
+    end
+  end
+
+  local function observe_reply(entry, outcome)
+    local prev = diag_state.adjacent
+    if prev and prev.entry == entry then prev.reply = outcome end
+  end
+
+  -- Legacy policy labels remain stable. A local "pending" record does
+  -- not prove delivery. The tail key can retain it after a pool reply.
   local function duplicate_phase_class(status)
     local normalized = tostring(status or "unknown")
     if normalized == "pending" then return "before_submit" end
@@ -2724,6 +2771,7 @@ local function main()
             stats.submit_ok = stats.submit_ok + 1
             ddr_account_event("accepted_by_ddr", 1)
             update_result_signature_status(sjob.result_signature, "accepted")
+            observe_reply(sjob, "accepted")
             if sjob.lane and stats.accepted_by_lane[sjob.lane] then
               stats.accepted_by_lane[sjob.lane] = stats.accepted_by_lane[sjob.lane] + 1
             end
@@ -2737,6 +2785,7 @@ local function main()
             ddr_account_event("rejected_by_ddr", 1)
             ddr_account_event("submit_errors_by_ddr", 1)
             update_result_signature_status(sjob.result_signature, "rejected")
+            observe_reply(sjob, "rejected")
             local msg = "unknown"
             if obj.error then
               if type(obj.error) == "table" then
@@ -2998,6 +3047,7 @@ local function main()
                 seconds_since_last_work_set = last_work_set_epoch > 0 and (last_result_epoch - last_work_set_epoch) or nil,
                 frame_prefix = hex_range(frame, 1, math.min(32, #frame)),
               }, DIAG_HEAVY_SAMPLE_LIMIT)
+              observe_adjacent(frame, job, stock_adjacent_duplicate)
               if stock_adjacent_duplicate then
                 local now = os.time()
                 local previous_tail_item = diag_state.result_tail_keys[result_diag.stock_tail_key]
@@ -3209,6 +3259,8 @@ local function main()
                           no_store = true,
                         }),
                       }
+                      diag_state.adjacent.id = submit_id
+                      diag_state.adjacent.entry = pending_submit[submit_id]
                       if job.stale_reason then
                         stats.stale_candidate_submits = stats.stale_candidate_submits + 1
                       end
