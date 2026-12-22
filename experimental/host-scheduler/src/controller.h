@@ -36,4 +36,5 @@ bool nh_job(struct native_host *, const struct gp_job *, bool clean,
 bool nh_read(struct native_host *, const uint8_t *bytes, size_t n, uint64_t now);
 int nh_process(struct native_host *, uint64_t now, uint8_t ack[GL_META]);
 bool nh_stage(struct native_host *,uint64_t);
+bool nh_stage_next(struct native_host *,uint64_t);
 #endif

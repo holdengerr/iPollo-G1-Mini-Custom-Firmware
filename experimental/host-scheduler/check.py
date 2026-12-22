@@ -59,6 +59,10 @@ def main():
         sp.run([cc, *flags, "-DSCHEDULER_FIXTURE", *SOURCES, "tests/stage.c", "-o", stage],
                cwd=BASE, check=True, timeout=90)
         sp.run([*runner, stage], cwd=tmp, check=True, timeout=60)
+        paired = tmp / "paired"
+        sp.run([cc, *flags, "-DSCHEDULER_FIXTURE", "-Wl,--wrap=fsync", *SOURCES,
+                "tests/paired.c", "-o", paired], cwd=BASE, check=True, timeout=90)
+        sp.run([*runner, paired], cwd=tmp, check=True, timeout=60)
         print("PASS host scheduler")
 
 

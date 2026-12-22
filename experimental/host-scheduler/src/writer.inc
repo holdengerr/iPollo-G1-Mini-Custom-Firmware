@@ -10,7 +10,7 @@ struct writer {
     unsigned capacity;
     pthread_t thread;
     /* Foreground access only below this point. */
-    bool pending, done;
+    bool pending, done, parked;
     struct pl_record record;
     struct locations loc;
     uint32_t next_tail;
@@ -76,7 +76,12 @@ static bool start_write(struct pl_ledger *l,const struct pl_record *r,struct loc
 
 bool pl_inflight(const struct pl_ledger *l)
 {
-    return l && l->writer && l->writer->pending;
+    return l && l->writer && (l->writer->pending || l->writer->parked);
+}
+
+bool pl_parked(const struct pl_ledger *l)
+{
+    return l && l->writer && l->writer->parked;
 }
 
 int pl_wait_fd(const struct pl_ledger *l)
@@ -112,7 +117,10 @@ static enum gl_verdict finish_write(struct pl_ledger *l,bool revoked)
 
 void pl_revoke(struct pl_ledger *l)
 {
-    if (l->writer && l->writer->done) (void)finish_write(l,true);
+    if (pl_parked(l)) {
+        l->entries[l->count-1].r.release=PL_REVOKED;
+        l->writer->parked=false;
+    } else if (l->writer && l->writer->done) (void)finish_write(l,true);
 }
 
 static bool stop_writer(struct pl_ledger *l)

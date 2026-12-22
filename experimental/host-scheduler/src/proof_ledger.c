@@ -211,10 +211,10 @@ int pl_close(struct pl_ledger *l)
     return rc;
 }
 bool pl_failed(const struct pl_ledger *l) { return !l || l->failed; }
-unsigned pl_count(const struct pl_ledger *l) { return l ? l->count : 0; }
+unsigned pl_count(const struct pl_ledger *l) { return l ? l->count-pl_parked(l) : 0; }
 bool pl_get(const struct pl_ledger *l, unsigned i, struct pl_record *out)
 {
-    if (pl_failed(l) || !out || i>=l->count) return false;
+    if (pl_failed(l) || !out || i>=pl_count(l)) return false;
     *out=l->entries[i].r;
     return true;
 }
@@ -229,6 +229,14 @@ enum gl_verdict pl_commit(void *ctx, const struct ad_job *j, uint32_t id,
     struct locations p={0};
     memcpy(r.proof,proof,GL_RESULT);
     struct writer *w=l->writer;
+    if (pl_parked(l)) {
+        struct pl_record *head=&l->entries[l->count-1].r;
+        if (head->release!=PL_PENDING || !same_job(j,&head->job) ||
+            head->proof_id!=id || memcmp(proof,head->proof,GL_RESULT)) goto fail;
+        head->release=PL_READY;
+        w->parked=false;
+        return head->verdict;
+    }
     if (w && w->pending) {
         if (!same_job(j,&w->record.job) || id!=w->record.proof_id ||
             memcmp(proof,w->record.proof,GL_RESULT)) goto fail;
@@ -282,6 +290,7 @@ int nh_lookup(void *ctx, uint32_t session, uint32_t id, struct gl_receipt *out)
         unsigned found=l->entries[pos].by_id;
         if (!found) return GL_IDLE;
         if (found>l->count) return GL_ERROR;
+        if (found>pl_count(l)) return GL_IDLE; /* last insertion, no live successor */
         const struct pl_record *r=&l->entries[found-1].r;
         if (r->job.session==session && r->proof_id==id) {
             if (found<=h->first_row || !r->job.started ||
@@ -329,22 +338,56 @@ static enum gl_verdict preview_head(void *ctx,uint32_t session,uint32_t job,
     return GL_BUSY;
 }
 
+static bool preview_frame(struct native_host *h,uint64_t now,const uint8_t *frame)
+{
+    struct gl_host scratch=h->host.link;
+    uint32_t before=h->host.now_ms;
+    h->host.now_ms=(uint32_t)now;
+    uint8_t discard[GL_META];
+    /* No history lookup is needed. Displaced IDs must wait for nh_process. */
+    (void)gl_receive(&scratch,frame,GL_RESULT_SIZE,
+                     preview_head,h,discard);
+    h->host.now_ms=before;
+    return !pl_failed(h->ledger);
+}
+
 bool nh_stage(struct native_host *h,uint64_t now)
 {
     if (!h || !h->armed || !h->checked || !h->pool.pool ||
         h->serial.now!=now || h->serial.used) return false;
     struct pl_ledger *l=h->ledger;
     if (h->failed || pl_failed(l)) return false;
-    if (!l->writer || l->writer->pending || l->count>=l->limit ||
+    if (!l->writer || pl_inflight(l) || l->count>=l->limit ||
         !h->count || !h->host.height || h->host.commit!=pl_commit ||
         h->host.sink!=l) return true;
-    struct gl_host scratch=h->host.link;
-    uint32_t before=h->host.now_ms;
-    h->host.now_ms=(uint32_t)now;
-    uint8_t discard[GL_META];
-    /* No history lookup is needed. Displaced IDs must wait for nh_process. */
-    (void)gl_receive(&scratch,h->pending[h->head],GL_RESULT_SIZE,
-                     preview_head,h,discard);
-    h->host.now_ms=before;
-    return !pl_failed(l);
+    return preview_frame(h,now,h->pending[h->head]);
+}
+
+/* Keep a completed head private while the same worker persists one
+ * successor. Index the head first so exact duplicates, probe collisions,
+ * sequence numbers and the on-disk predecessor chain use the normal rules.
+ * Only a foreground disposition can expose it to the pool or history. */
+bool nh_stage_next(struct native_host *h,uint64_t now)
+{
+    if (!h || !h->armed || !h->checked || !h->pool.pool || h->failed ||
+        h->serial.now!=now || h->serial.used || pl_failed(h->ledger)) return false;
+    struct pl_ledger *l=h->ledger;
+    struct writer *w=l->writer;
+    if (!w || !w->pending || !w->done || w->parked || l->count+1>=l->limit ||
+        h->count<2 || !h->host.height || h->host.commit!=pl_commit ||
+        h->host.sink!=l || w->record.verdict!=GL_ADMITTED) return true;
+    struct gl_frame first,second;
+    const uint8_t *next=h->pending[(h->head+1)%GL_QUEUE];
+    if (!gl_read(h->pending[h->head],GL_RESULT_SIZE,&first) ||
+        first.kind!=GL_PROOF || first.session!=w->record.job.session ||
+        first.job!=w->record.job.id || first.id!=w->record.proof_id ||
+        memcmp(first.data,w->record.proof,GL_RESULT)) return false;
+    if (!gl_read(next,GL_RESULT_SIZE,&second) || second.kind!=GL_PROOF ||
+        second.session!=first.session || second.id<=first.id) return true;
+
+    w->record.release=PL_PENDING;
+    remember(l,&w->record,w->loc,w->next_tail);
+    w->pending=w->done=false;
+    w->parked=true;
+    return preview_frame(h,now,next);
 }

@@ -37,4 +37,5 @@ bool pl_get(const struct pl_ledger *, unsigned index, struct pl_record *out);
  * Only newly appended GL_ADMITTED rows transfer new responsibility. */
 enum gl_verdict pl_commit(void *, const struct ad_job *, uint32_t proof_id,
                           const uint8_t result[GL_RESULT]);
+bool pl_parked(const struct pl_ledger *);
 #endif

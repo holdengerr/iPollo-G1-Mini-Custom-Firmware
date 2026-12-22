@@ -126,8 +126,11 @@ int nh_process(struct native_host *h, uint64_t now, uint8_t ack[GL_META])
     if (!h->count) return GL_IDLE;
     /* Keep the same head until the worker confirms persistence. Re-run
      * admission against the current cutoff before releasing any ACK. */
+    unsigned released=pl_count(h->ledger);
+    /* A parked head need not wait for its successor. A reported
+     * storage error must still stop the controller before release. */
     int saved=pl_collect(h->ledger);
-    if (saved==GL_IDLE) return GL_IDLE;
+    if (saved==GL_IDLE && !pl_parked(h->ledger)) return GL_IDLE;
     if (saved==GL_ERROR) { latch_failure(h); return GL_ERROR; }
     h->host.now_ms=(uint32_t)now;
     int rc=gl_receive_with_history(&h->host.link,h->pending[h->head],GL_RESULT_SIZE,
@@ -139,7 +142,9 @@ int nh_process(struct native_host *h, uint64_t now, uint8_t ack[GL_META])
     if (rc==GL_OK) {
         /* A clean job, expiry or ambiguous result can bypass the commit
          * callback after persistence. Never offer that row to the pool. */
-        pl_revoke(h->ledger);
+        /* A successful head commit may leave its successor completed.
+         * Only revoke when this head did not release its own row. */
+        if (pl_count(h->ledger)==released) pl_revoke(h->ledger);
         h->head=(h->head+1)%GL_QUEUE;
         --h->count;
     }

@@ -350,7 +350,7 @@ static int ready(struct nr *r,struct pollfd fd[NFDS],int wait)
     fd[STORE]=(struct pollfd){.fd=pending,.events=POLLIN};
     fd[FROM_UART]=(struct pollfd){.fd=r->uart_in,.events=POLLIN};
     fd[TO_UART]=(struct pollfd){.fd=r->uart_out,
-        .events=(complete && (pending<0 || sd_replace(&r->gate.serial)) && want_serial(r))?POLLOUT:0};
+        .events=(complete && (pending<0 || pl_parked(host(r)->ledger) || sd_replace(&r->gate.serial)) && want_serial(r))?POLLOUT:0};
     fd[POOL]=(struct pollfd){.fd=r->pool,.events=POLLIN|POLLRDHUP};
     if (complete && r->pool_by && writable_pool(r)) fd[POOL].events|=POLLOUT;
     int rc=poll(fd,NFDS,wait);
@@ -419,6 +419,15 @@ bool nr_once(struct nr *r,unsigned wait)
         r->rail_previewed!=r->gate.serial.rail_start) {
         r->rail_previewed=r->gate.serial.rail_start;
         if (!nh_stage(host(r),now(r))) return stop(r,NR_IO);
+    }
+    /* The writer can service one more row only after durable completion.
+     * This never changes the first receipt's deadline or sends a frame. */
+    if (r->rail_stage && r->rail_next && r->gate.serial.core_active &&
+        r->gate.serial.schedule->authenticated && host(r)->count>=2 &&
+        r->rail_next_at!=r->gate.serial.rail_start &&
+        pl_inflight(host(r)->ledger) && pl_wait_fd(host(r)->ledger)<0) {
+        r->rail_next_at=r->gate.serial.rail_start;
+        if (!nh_stage_next(host(r),now(r))) return stop(r,NR_IO);
     }
     if (want_serial(r)) {
         if (!(fd[TO_UART].revents&POLLOUT)) ++r->stats.serial_pressure;
