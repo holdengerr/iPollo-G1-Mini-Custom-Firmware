@@ -1,4 +1,4 @@
-#include "link.h"
+#include "receipt.h"
 #include <string.h>
 
 bool gl_host_init(struct gl_host *h, uint32_t session)
@@ -43,8 +43,9 @@ static bool same_proof(const struct gl_host *h, const struct gl_frame *f)
     return false;
 }
 
-int gl_receive(struct gl_host *h, const uint8_t *in, size_t n,
-               gl_admit_fn admit, void *ctx, uint8_t ack[GL_META])
+int gl_receive_with_history(struct gl_host *h, const uint8_t *in, size_t n,
+                            gl_admit_fn admit, void *ctx, uint8_t ack[GL_META],
+                            gl_lookup_fn lookup, void *archive)
 {
     struct gl_frame f;
     if (!h || !h->session || !ack || !admit) return GL_ERROR;
@@ -67,8 +68,10 @@ int gl_receive(struct gl_host *h, const uint8_t *in, size_t n,
         if (s->job != f.job || memcmp(s->data, f.data, GL_RESULT)) return GL_ERROR;
         verdict = (enum gl_verdict)s->verdict;
     } else if (!pending && h->high_id >= f.id && h->high_id - f.id >= GL_HISTORY) {
-        /* Cannot safely reconstruct ownership beyond the receipt window. */
+        /* Only a matching final receipt may replace the stale fallback. */
         verdict = GL_STALE;
+        if (lookup && gl_recall(&f, lookup, archive, &verdict) == GL_ERROR)
+            return GL_ERROR;
     } else {
         if (f.job < h->cutoff) verdict = GL_STALE;
         else if (same_proof(h, &f)) verdict = GL_DUP;
@@ -96,4 +99,10 @@ int gl_receive(struct gl_host *h, const uint8_t *in, size_t n,
     }
     gl_write(ack, GL_ACK, (uint8_t)verdict, h->session, f.job, f.id, NULL);
     return GL_OK;
+}
+
+int gl_receive(struct gl_host *h, const uint8_t *in, size_t n,
+               gl_admit_fn admit, void *ctx, uint8_t ack[GL_META])
+{
+    return gl_receive_with_history(h, in, n, admit, ctx, ack, NULL, NULL);
 }

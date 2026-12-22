@@ -1,5 +1,6 @@
 #include "link.h"
 #include "history.h"
+#include "receipt.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -210,6 +211,31 @@ static void replace(void)
     assert(calls == 1 && launches == 3);
 }
 
+static int receipt_probe(void *ctx, uint32_t session, uint32_t id, struct gl_receipt *out)
+{
+    unsigned mode=*(unsigned *)ctx;
+    struct gl_frame f;
+    assert(gl_read(result,sizeof result,&f) && f.id==id && f.session==session);
+    out->session=session;
+    out->row.job=f.job;
+    out->row.id=id;
+    out->row.verdict=GL_ADMITTED;
+    memcpy(out->row.data,f.data,GL_RESULT);
+    switch (mode) {
+    case 0: return GL_IDLE;
+    case 1: return GL_OK;
+    case 2: ++out->session; break;
+    case 3: ++out->row.job; break;
+    case 4: ++out->row.id; break;
+    case 5: out->row.data[180]^=1; break;
+    case 6: out->row.verdict=GL_BUSY; break;
+    case 7: return GL_ERROR;
+    case 8: return 5;
+    case 9: out->row.data[4]^=1; break;
+    }
+    return GL_OK;
+}
+
 static void replay(void)
 {
     reset();
@@ -233,6 +259,20 @@ static void replay(void)
     memcpy(result, saved, sizeof saved);
     receive(GL_STALE);
     assert(admitted == 1 + GL_HISTORY);
+    unsigned original=calls;
+    for (unsigned mode=0;mode<10;++mode) {
+        memset(ack,0,sizeof ack);
+        int rc=gl_receive_with_history(&h,result,sizeof result,admit,NULL,ack,receipt_probe,&mode);
+        assert(calls==original && admitted==1+GL_HISTORY);
+        if (mode>=2) {
+            assert(rc==GL_ERROR && !ack[0]);
+        } else {
+            struct gl_frame f;
+            assert(rc==GL_OK && gl_read(ack,sizeof ack,&f) && f.kind==GL_ACK);
+            assert(f.session==h.session && f.job==1 && f.id==1);
+            assert(f.verdict==(mode ? GL_ADMITTED : GL_STALE));
+        }
+    }
 }
 
 static void limits(void)
