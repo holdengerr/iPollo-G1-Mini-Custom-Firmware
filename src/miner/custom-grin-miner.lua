@@ -1575,7 +1575,9 @@ local function main()
   write_stats("starting")
   stop_stock()
   os.execute("stty -F " .. shell_quote(tty) .. " 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1")
-  local serial = io.open(tty, "r+b")
+  -- Target Lua 5.1 passes the mode to musl. Close the UART on exec so
+  -- shell helpers and their children cannot keep this descriptor open.
+  local serial = io.open(tty, "r+be")
   if not serial then error("failed to open " .. tty) end
   drain_serial(serial, 2000)
   send_frame(serial, "algo-grin", hex_to_bytes(algo_frame_hex))
