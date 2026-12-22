@@ -14,7 +14,7 @@ For the optional freestanding endpoint suite, install a bare-metal C toolchain w
 
 Use `--rv-libgcc /path/to/libgcc.a` if the compiler selects a different instruction set for its default support archive. The optional QEMU run disables compressed instructions and hardware multiply/divide. Passing execution covers only the paths exercised.
 
-The native checks run all three suites at -O0 and -O2. They cover delayed and lost receipts, backpressure, replacement, retry limits, counter saturation, stale work, deferred verdicts, and byte loss or corruption at every offset of a synthetic work packet. The RV32I suite uses a test exit under QEMU. It omits the stream and temperature suites. All fixtures are synthetic. There is no serial port, ASIC, pool connection or installable image here.
+The native checks run all four suites at -O0 and -O2. They cover delayed and lost receipts, backpressure, replacement, retry limits, counter saturation, stale work, deferred verdicts, and byte loss or corruption at every offset of a synthetic work packet. The RV32I suite uses a test exit under QEMU. It omits the stream, temperature and observer suites. All fixtures are synthetic. There is no serial port, ASIC, pool connection or installable image here.
 
 ## Version 1 packet layout
 
@@ -67,3 +67,11 @@ The standalone helpers in `query.h` let a host bound the age of one fresh read w
 * Call `tq_sample` only on a validated complete report. Only a matching tag advances the lower time bound to the original issue time. Ordinary reports preserve sequence without renewing that bound. Poll `tq_tick` regularly even during silence and check `tq_observed` before relying on a match. At 1,000 ms from the last matched issue or a pending issue, the session fails even if a reply arrives then. A clock regression also fails.
 
 This experiment assumes a trusted sensor adapter. It does not authorize work, change ACK state, or replace independent startup, sensor validity, temperature, fan, rail, watchdog and shutdown checks.
+
+## Optional diagnostic reader
+
+Use `obs_read` only on complete 56-byte records from a matching sender. The base stream does not dispatch them. Initialize a separate zeroed `obs_reader` with a nonzero session for each connection and serialize reads. A return of 1 permits consumption of the current report, 0 ignores a different session or replay, and −1 signals malformed input or misuse. Preserve the reader's sticky censor flag. A partial snapshot may return 1 without any usable counters.
+
+The prefix is d5 76, version 1, type, session and packet number (both big-endian 32-bit). Bytes 52 and 53 carry gap and saturation flags. The final two bytes hold CRC-16/XMODEM over bytes 2 through 53. Types 1 and 2 contain one or two events. Each event carries sequence, turn, job and ID (big-endian 32-bit), then one byte each for event, depth, rescue count and verdict. Types 16 through 18 carry a common turn and event watermark followed by eight counter words per page. Only consume a complete, consistent set when `snapshot_ok` is set.
+
+A type with the high bit set carries the first and last events of a run. The low seven bits count 3 to 64 callbacks. The sender must have recorded each callback in an uninterrupted alternating sequence of full-queue observations and blocks, with two callbacks per turn. A suffix beginning with a block can contain at most 63. The reader checks the endpoints and expands the run. It cannot establish that a sender sampled all intervening events. Reserve room for the entire report of up to 64 callbacks. Losing one packet can hide many events. Record gaps and outstanding tails separately. Repeated observations do not establish the number of proofs, and these records never authorize a submission or an ACK.
