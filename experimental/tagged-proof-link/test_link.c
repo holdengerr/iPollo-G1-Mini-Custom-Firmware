@@ -1,4 +1,5 @@
 #include "link.h"
+#include "history.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -409,9 +410,59 @@ static void fragmented(void)
     assert(!s->attempts && gl_poll_tx(&m, 14, send, NULL) == GL_ERROR);
 }
 
+static struct gl_history history;
+static uint32_t trace_turn;
+static void retain(void *ctx, enum gl_event event, uint32_t gen, uint32_t id, uint8_t depth)
+{
+    assert(gl_record_event(ctx, trace_turn, event, gen, id, depth));
+}
+
+static void blocked_history(void)
+{
+    struct gl_record row, saved;
+    reset();
+    for (unsigned i = 0; i < GL_QUEUE; ++i) capture(i+1);
+    assert(!gl_oldest(&history) && !gl_copy_event(&history, 1, &row));
+    m.trace = retain;
+    m.trace_ctx = &history;
+    for (trace_turn = 0; trace_turn < 64; ++trace_turn)
+        assert(gl_capture(&m, true, copy, NULL) == GL_IDLE);
+    assert(m.depth == GL_QUEUE && copies == GL_QUEUE && m.count[GL_BLOCKED] == 64);
+    assert(history.sequence == 128 && history.rows == 2 && gl_oldest(&history) == 1);
+    for (unsigned i = 0; i < 128; ++i) {
+        assert(gl_copy_event(&history, i+1, &row));
+        assert(row.seq == i+1 && row.span == 1 && row.turn == i/2);
+        assert(row.job == 1 && !row.id && row.depth == GL_QUEUE);
+        assert(row.event == ((i & 1u) ? GL_BLOCKED : GL_OBSERVED));
+    }
+    assert(gl_copy_event(&history, 1, &saved));
+    for (unsigned i = 0; i < 31; ++i) {
+        trace_turn += 2;
+        assert(gl_capture(&m, true, copy, NULL) == GL_IDLE);
+    }
+    assert(history.rows == 33 && gl_oldest(&history) == 65);
+    assert(!gl_copy_event(&history, 64, &row));
+    assert(gl_copy_event(&history, 65, &row) && row.turn == 32);
+    assert(saved.turn == 0 && saved.seq == 1);
+    assert(gl_capture(&m, true, copy, NULL) == GL_IDLE);
+    assert(history.rows == 34 && gl_oldest(&history) == 129);
+    issue(true);
+    start();
+    for (unsigned i = 0; i < GL_QUEUE; ++i) {
+        assert(gl_copy_event(&history, history.sequence-GL_QUEUE+i, &row));
+        assert(row.job == 1 && row.id == i+1 && row.event == GL_CLEAR_UNSENT);
+    }
+    assert(gl_copy_event(&history, history.sequence, &row) && row.job == 2 && row.event == GL_LAUNCH);
+    assert(!gl_record_event(&history, 0, GL_EVENTS, 2, 0, 0));
+    history.sequence = UINT32_MAX;
+    assert(!gl_record_event(&history, 0, GL_OBSERVED, 2, 0, 0));
+    assert(history.sequence == UINT32_MAX);
+}
+
 int main(void)
 {
     assert(gl_crc((const uint8_t *)"123456789", 9) == 0x31c3);
+    blocked_history();
     fragmented();
     tagged_successor();
     queue();
@@ -422,7 +473,7 @@ int main(void)
     pending_identity();
     pending_exhaustion();
 #ifndef GL_FREESTANDING_TEST
-    printf("PASS 9 groups, MCU=%zu host=%zu frame=%u/%u/%u bytes\n",
+    printf("PASS 10 groups, MCU=%zu host=%zu frame=%u/%u/%u bytes\n",
            sizeof m, sizeof h, GL_JOB_SIZE, GL_RESULT_SIZE, GL_META);
 #endif
     return 0;

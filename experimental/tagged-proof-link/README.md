@@ -39,6 +39,14 @@ Use `gl_poll_parts` to deliver a 16-byte prefix, the immutable 186-byte slot bod
 
 Return GL_OK only after taking responsibility for every byte. Return GL_IDLE only if no bytes were consumed. A partial or uncertain write must return GL_ERROR and end the session. Never reenter the link, mutate the slot or retain pointers after the callback returns. An adapter that cannot meet this contract needs separate ownership of pending data. The tests compare the segmented packet with the contiguous encoder and check the checksum against a bit-at-a-time implementation for every length through 278 bytes.
 
+## Recording a full queue
+
+The optional `history.h` adapter retains 32 physical rows. Forward every MCU trace callback to `gl_record_event` with its actual foreground turn. Keep one zeroed history per session and one serialized owner. Stop using the trace for attribution on append failure, a missed callback, a turn wrap or a sequence limit. The history adds its own storage and does not change the endpoint state.
+
+Up to 32 consecutive full-queue READY and blocked pairs can share one row. The callback order, job, depth and exact turn must agree. The stored span counts callbacks, never proofs. A second poll in the same turn or a gap starts a fresh row. Other events retain individual rows.
+
+Compare the next expected sequence with `gl_oldest` before reading. Record any missing range explicitly. Use `gl_copy_event` into separate storage for every retained sequence. Freeze a complete packet before its first byte leaves and advance the delivery cursor only after the entire packet is handed off. The history improves burst retention without increasing the rate at which a consumer drains events.
+
 ## Adapter responsibilities
 
 * Serialize foreground calls on each end. Never reenter from callbacks. Start on a known packet boundary. End the session on GL_ERROR, a damaged stream, transport overrun, ambiguous write, or incomplete frame timeout. A complete dropped frame may go undetected. Detected corruption stops dispatch to avoid treating embedded bytes as commands. Validate direction and session at the adapter.
