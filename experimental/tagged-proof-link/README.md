@@ -12,7 +12,7 @@ For the optional freestanding endpoint suite, install a bare-metal C toolchain w
 
     python3 -B check.py --rv-cc riscv64-unknown-elf-gcc
 
-The native checks run both suites at -O0 and -O2. They cover delayed and lost receipts, backpressure, replacement, retry limits, counter saturation, stale work, deferred verdicts, and byte loss or corruption at every offset of a synthetic work packet. The RV32I suite uses a test exit under QEMU. It omits the stream suite. All fixtures are synthetic. There is no serial port, ASIC, pool connection or installable image here.
+The native checks run all three suites at -O0 and -O2. They cover delayed and lost receipts, backpressure, replacement, retry limits, counter saturation, stale work, deferred verdicts, and byte loss or corruption at every offset of a synthetic work packet. The RV32I suite uses a test exit under QEMU. It omits the stream and temperature suites. All fixtures are synthetic. There is no serial port, ASIC, pool connection or installable image here.
 
 ## Version 1 packet layout
 
@@ -40,3 +40,14 @@ Lengths are 278, 18, 204 and 18 bytes respectively. Work and proof bodies retain
 * The in-memory cache keeps 16 indexed verdicts plus four late dispositions for displaced results. It compares 176 bytes within a generation to suppress repeated admitted proofs while ignoring telemetry. An old ID outside retained history can receive STALE. Neither this bounded cache nor its counters replace a persistent journal or provide exactly-once pool delivery.
 
 Hardware timing, electrical safeguards, recovery and sustained throughput remain untested by this experiment.
+
+## Optional temperature query
+
+The standalone helpers in `query.h` let a host bound the age of one fresh read without synchronizing clocks. The base stream rejects kind 5. An adapter supporting the extension must dispatch it separately at a known frame boundary. Both ends start with zeroed state and the same fresh nonzero session. Serialize calls and discard the session on any error, ambiguous transfer or failed read.
+
+* Record a complete ordinary sample first. Call `tq_issue` with monotonic milliseconds immediately before writing the 18-byte query. It uses the prefix above, kind 5, a zero flag, the session, an incrementing request number, its bitwise complement and the usual CRC. Call `tq_written` after the full write, before processing input. Allow one outstanding request.
+* Call `tq_request` on a complete request. Finish any older report unchanged. For a pending request, call `tq_capture` immediately before acquiring a new sample. Bind that tag to the sample until the entire report has been sent, then call `tq_complete`. The helpers cannot prove sensor conversion time or physical transmission. The adapter must establish that the read reflects a measurement taken after capture.
+* Reports begin with d5 77, version 1 (ordinary) or 3 (tagged), and type 1. Four big-endian 32-bit fields carry session, report sequence, sample turn and send grant turn. Next come two packed BCD bytes, an optional four-byte request number and CRC-16/XMODEM from version through payload. The sizes are 24 and 28 bytes. The first sample is at turn zero. Later samples follow the previous grant. Grants are at turn 1 modulo 64.
+* Call `tq_sample` only on a validated complete report. Only a matching tag advances the lower time bound to the original issue time. Ordinary reports preserve sequence without renewing that bound. Poll `tq_tick` regularly even during silence and check `tq_observed` before relying on a match. At 1,000 ms from the last matched issue or a pending issue, the session fails even if a reply arrives then. A clock regression also fails.
+
+This experiment assumes a trusted sensor adapter. It does not authorize work, change ACK state, or replace independent startup, sensor validity, temperature, fan, rail, watchdog and shutdown checks.

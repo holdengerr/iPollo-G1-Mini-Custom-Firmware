@@ -16,7 +16,7 @@ def check(compiler, rv_cc, qemu):
             subprocess.run(args, cwd=here, timeout=60, check=True)
 
         for opt in ("-O0", "-O2"):
-            for test in ("test_link.c", "test_stream.c"):
+            for test in ("test_link.c", "test_stream.c", "test_query.c"):
                 run(compiler, *warnings, opt, "-no-pie", "-fsanitize=address,undefined",
                     "-fno-sanitize-recover=all", *core, test, "-o", exe)
                 run(exe)
