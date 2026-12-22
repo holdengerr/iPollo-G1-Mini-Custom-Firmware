@@ -359,9 +359,60 @@ static void pending_exhaustion(void)
     receive(GL_STALE);
 }
 
+static uint16_t reference_crc(const uint8_t *data, size_t n)
+{
+    uint16_t reg = 0;
+    for (size_t i = 0; i < n; ++i) {
+        reg ^= (uint16_t)data[i] << 8;
+        for (unsigned bit = 0; bit < 8; ++bit)
+            reg = (uint16_t)((reg << 1) ^ ((reg & 0x8000) ? 0x1021 : 0));
+    }
+    return reg;
+}
+
+static enum gl_status parts(void *ctx, const uint8_t prefix[16],
+                            const uint8_t data[GL_RESULT], const uint8_t trailer[2])
+{
+    struct gl_slot *slot = ctx;
+    assert(data == slot->data);
+    gl_write(result, GL_PROOF, 0, m.session, slot->job, slot->id, data);
+    assert(!memcmp(result, prefix, 16));
+    assert(!memcmp(result+GL_RESULT_SIZE-2, trailer, 2));
+    assert(reference_crc(result+2, GL_RESULT_SIZE-4) ==
+           ((uint16_t)trailer[0] << 8 | trailer[1]));
+    return sent;
+}
+
+static void fragmented(void)
+{
+    uint8_t payload[GL_JOB_SIZE];
+    for (unsigned i = 0; i < sizeof payload; ++i)
+        payload[i] = (uint8_t)(i ^ (i << 3) ^ (i >> 5));
+    for (unsigned n = 0; n <= sizeof payload; ++n)
+        assert(gl_crc(payload, n) == reference_crc(payload, n));
+    reset();
+    capture(7);
+    struct gl_slot *s = &m.queue[0];
+    sent = GL_IDLE;
+    assert(gl_poll_parts(&m, 1, parts, s) == GL_IDLE && !s->attempts);
+    sent = GL_OK;
+    assert(gl_poll_parts(&m, 2, parts, s) == GL_OK && s->attempts == 1);
+    receive(GL_ADMITTED);
+    assert(gl_poll_parts(&m, 11, parts, s) == GL_IDLE);
+    assert(gl_poll_parts(&m, 12, parts, s) == GL_OK && s->attempts == 2);
+    receive(GL_ADMITTED);
+    retire();
+    assert(!m.depth && admitted == 1 && calls == 1);
+    capture(8);
+    sent = GL_ERROR;
+    assert(gl_poll_parts(&m, 13, parts, s) == GL_ERROR && m.failed);
+    assert(!s->attempts && gl_poll_tx(&m, 14, send, NULL) == GL_ERROR);
+}
+
 int main(void)
 {
     assert(gl_crc((const uint8_t *)"123456789", 9) == 0x31c3);
+    fragmented();
     tagged_successor();
     queue();
     replace();
@@ -371,7 +422,7 @@ int main(void)
     pending_identity();
     pending_exhaustion();
 #ifndef GL_FREESTANDING_TEST
-    printf("PASS 8 groups, MCU=%zu host=%zu frame=%u/%u/%u bytes\n",
+    printf("PASS 9 groups, MCU=%zu host=%zu frame=%u/%u/%u bytes\n",
            sizeof m, sizeof h, GL_JOB_SIZE, GL_RESULT_SIZE, GL_META);
 #endif
     return 0;

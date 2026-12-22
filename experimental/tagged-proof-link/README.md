@@ -12,6 +12,8 @@ For the optional freestanding endpoint suite, install a bare-metal C toolchain w
 
     python3 -B check.py --rv-cc riscv64-unknown-elf-gcc
 
+Use `--rv-libgcc /path/to/libgcc.a` if the compiler selects a different instruction set for its default support archive. The optional QEMU run disables compressed instructions and hardware multiply/divide. Passing execution covers only the paths exercised.
+
 The native checks run all three suites at -O0 and -O2. They cover delayed and lost receipts, backpressure, replacement, retry limits, counter saturation, stale work, deferred verdicts, and byte loss or corruption at every offset of a synthetic work packet. The RV32I suite uses a test exit under QEMU. It omits the stream and temperature suites. All fixtures are synthetic. There is no serial port, ASIC, pool connection or installable image here.
 
 ## Version 1 packet layout
@@ -30,6 +32,12 @@ Offsets start at zero. Integers use big-endian order. All IDs are nonzero. Use a
 | Last two | CRC-16/XMODEM over byte 2 through the end of the body |
 
 Lengths are 278, 18, 204 and 18 bytes respectively. Work and proof bodies retain an inner header and checksum. These checks detect certain transport errors. The link assumes trusted endpoints.
+
+## Sending a proof from the queue slot
+
+Use `gl_poll_parts` to deliver a 16-byte prefix, the immutable 186-byte slot body and a two-byte trailer to a single synchronous callback. It uses the same queue selection, retry, expiry and retirement rules as `gl_poll_tx`. Neither API changes the wire format. The segmented callback avoids a second full packet on the send path.
+
+Return GL_OK only after taking responsibility for every byte. Return GL_IDLE only if no bytes were consumed. A partial or uncertain write must return GL_ERROR and end the session. Never reenter the link, mutate the slot or retain pointers after the callback returns. An adapter that cannot meet this contract needs separate ownership of pending data. The tests compare the segmented packet with the contiguous encoder and check the checksum against a bit-at-a-time implementation for every length through 278 bytes.
 
 ## Adapter responsibilities
 

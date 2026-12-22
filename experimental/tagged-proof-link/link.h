@@ -54,12 +54,18 @@ struct gl_host {
 typedef bool (*gl_launch_fn)(void *, const uint8_t work[GL_WORK]);
 typedef bool (*gl_collect_fn)(void *, uint8_t result[GL_RESULT]);
 typedef enum gl_status (*gl_send_fn)(void *, const uint8_t frame[GL_RESULT_SIZE]);
+/* Synchronous callback. No pointer may be retained after return. */
+typedef enum gl_status (*gl_send_parts_fn)(void *, const uint8_t prefix[16],
+                                           const uint8_t data[GL_RESULT], const uint8_t trailer[2]);
 typedef enum gl_verdict (*gl_admit_fn)(void *, uint32_t session, uint32_t job,
                                       uint32_t id, const uint8_t result[GL_RESULT]);
 
 /* Frame boundary belongs to the serial adapter. Zero for unknown types. */
 size_t gl_size(uint8_t kind);
 uint16_t gl_crc(const uint8_t *p, size_t n);
+/* The three buffers must be non-null, disjoint and sized as indicated. */
+void gl_proof_parts(uint8_t prefix[16], uint8_t trailer[2], uint32_t session,
+                    uint32_t job, uint32_t id, const uint8_t data[GL_RESULT]);
 bool gl_read(const uint8_t *, size_t, struct gl_frame *);
 bool gl_inner(const uint8_t *, size_t);
 void gl_write(uint8_t *out, uint8_t kind, uint8_t verdict, uint32_t session,
@@ -81,6 +87,7 @@ bool gl_mcu_init(struct gl_mcu *, uint32_t session, uint32_t retry_ticks);
 int gl_apply(struct gl_mcu *, const uint8_t *, size_t, gl_launch_fn, void *,
              uint8_t started[GL_META]);
 int gl_capture(struct gl_mcu *, bool ready, gl_collect_fn, void *);
+int gl_poll_parts(struct gl_mcu *, uint32_t now, gl_send_parts_fn, void *);
 int gl_poll_tx(struct gl_mcu *, uint32_t now, gl_send_fn, void *);
 int gl_ack(struct gl_mcu *, const uint8_t *, size_t);
 

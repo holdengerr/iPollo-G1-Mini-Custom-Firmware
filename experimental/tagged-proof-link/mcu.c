@@ -91,9 +91,8 @@ int gl_capture(struct gl_mcu *m, bool ready, gl_collect_fn collect, void *ctx)
     return GL_IDLE;
 }
 
-int gl_poll_tx(struct gl_mcu *m, uint32_t now, gl_send_fn send, void *ctx)
+static struct gl_slot *due(struct gl_mcu *m, uint32_t now)
 {
-    if (!m || m->failed || !m->session || !send) return GL_ERROR;
     struct gl_slot *pick = NULL;
     for (unsigned i = 0; i < GL_QUEUE; ++i) {
         struct gl_slot *s = &m->queue[i];
@@ -107,16 +106,37 @@ int gl_poll_tx(struct gl_mcu *m, uint32_t now, gl_send_fn send, void *ctx)
         }
         if (!pick || s->id < pick->id) pick = s;
     }
-    if (!pick) return GL_IDLE;
-    uint8_t wire[GL_RESULT_SIZE];
-    gl_write(wire, GL_PROOF, 0, m->session, pick->job, pick->id, pick->data);
-    enum gl_status rc = send(ctx, wire);
+    return pick;
+}
+
+static int finish_send(struct gl_mcu *m, struct gl_slot *pick, uint32_t now, enum gl_status rc)
+{
     if (rc == GL_IDLE) return GL_IDLE; /* zero bytes written */
     if (rc != GL_OK) return fail(m); /* partial or failed write */
     ++pick->attempts;
     pick->last_tx = now;
     note(m, pick->attempts == 1 ? GL_FIRST : GL_RETRY, pick->job, pick->id);
     return GL_OK;
+}
+
+int gl_poll_parts(struct gl_mcu *m, uint32_t now, gl_send_parts_fn send, void *ctx)
+{
+    if (!m || m->failed || !m->session || !send) return GL_ERROR;
+    struct gl_slot *pick = due(m, now);
+    if (!pick) return GL_IDLE;
+    uint8_t prefix[16], trailer[2];
+    gl_proof_parts(prefix, trailer, m->session, pick->job, pick->id, pick->data);
+    return finish_send(m, pick, now, send(ctx, prefix, pick->data, trailer));
+}
+
+int gl_poll_tx(struct gl_mcu *m, uint32_t now, gl_send_fn send, void *ctx)
+{
+    if (!m || m->failed || !m->session || !send) return GL_ERROR;
+    struct gl_slot *pick = due(m, now);
+    if (!pick) return GL_IDLE;
+    uint8_t wire[GL_RESULT_SIZE];
+    gl_write(wire, GL_PROOF, 0, m->session, pick->job, pick->id, pick->data);
+    return finish_send(m, pick, now, send(ctx, wire));
 }
 
 int gl_ack(struct gl_mcu *m, const uint8_t *in, size_t n)
