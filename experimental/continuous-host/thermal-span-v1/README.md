@@ -9,3 +9,9 @@ For a disposable host tree with src/receiver.c and protocol/wire.c run python3 -
 ### Paired integration result
 
 The isolated 12-second refresh ARM build reproduced the original receiver object before applying this change. The rebuilt sender-specific receiver passed both frame-length boundaries under Cortex-A7 emulation. The worker link map selected the revised archive member and the parent library contained identical receiver bytes. The launch journal retained observed launches and an unknown launch after a trace gap. The proof-origin and cancellation tests used saved V8 proof inputs. This was a temporary private build. There was no live G22 timing test, pool trial or measured performance change.
+
+## Matched 12 and 16 second worker builds
+
+The generated ARM worker C sources differ only in sc_init's refresh interval and the corresponding dispatch_print record. Both keep 30 s assignment validity. The parent pins the chosen worker digest, so do not mix libraries. Both isolated builds used the same bounded temperature receiver, proof-origin checks and launch export. The 16 s build passed the paired link and ARM checks. No hardware run or gain established.
+
+Keep 12 s first. For a comparable quiet 12 s refresh with a measured interstatus gap of 16,000 ms or more, adding 4,000 ms would reach the strict 20,000 ms limit under unchanged other delays. Do not extrapolate from startup or changed work. Separately 131,072 turns/s over 16 s without a matching ACK reaches 2,097,152 turns, the MCU lease limit. These are screening assumptions only. Faster service or higher latency can exhaust either margin. The synthetic 15,975 ms status gap does not qualify either clock. Require physical status and turn observations before comparison.
