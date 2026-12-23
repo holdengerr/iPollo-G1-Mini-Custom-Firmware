@@ -38,3 +38,16 @@ In a hosted foreground test, the previous proof reached the receiver after issue
 The status and STARTED transmission share the original job deadline. The pregrant policy improves access to a first transmission but does not reserve time for confirmation after ACK. Missing STARTED cannot distinguish an unlaunched job from a launch followed by incomplete transmission. Keep the job unconfirmed, preserve the last confirmed generation, and do not infer safe retry or power removal from that absence.
 
 This exercise used a hosted MCU foreground, native receiver and injected invalid-result retirement ACK. It did not run the host reactor, verifier, ASIC or a pool. Byte grants and turns are controlled inputs. No occurrence rate or elapsed-time bound follows. A physical test would need the old result ID, ACK retirement, MCU launch and completed confirmation in order to distinguish the two cases.
+
+## Guarded comparison
+
+For the matched pair apply the same [ADC domain guard](../g22-adc-domain-v1/README.md) to both isolated mailbox builds. Apply this directory's overlay only to the second build. The 22 staged MCU files differ only in arbitrate.inc. The separate calibration input is identical. Do not combine this with a slot reservation change.
+
+The grant now validates sensor0 before releasing transmission to an older result. A fresh sample still supplies status before the next launch. Otherwise a transient invalid display reading could disappear during transmission of the 204-byte result. The independent sensor1 checks remain in the foreground. The additional conversion and any delay to thermal publication have no physical timing bound in these builds.
+
+| RV32I application | Bytes | Code SHA-256 |
+|---|---:|---|
+| Guarded control | 27812 | 4c70680d8da9d941f6433cda1f96f0aafd51428cafc71e829ac751a61f53e8c7 |
+| Guarded result-first grant | 27900 | 0f222f7829c80b90c6429aaaa42679ebfcf8a9ac692e1c22f10a548354ee9e49 |
+
+Both retain a 2560-byte session, 768-byte gap and 480-byte conditional stack bound. The clock remains unavailable. Hosted invalid-code injection stopped the second launch at both boundaries. The hosted sensor is a stub. No ADC latency, physical stop, proof gain or deployment is established. One initial queued result plus four arrivals during partial status still reaches the job deadline.

@@ -13,6 +13,11 @@ def reserve(m):
                     const struct gl_slot *q=&e->link.queue[i];
                     if (q->id && q->attempts) sent=true;
                 }
-                if (!sent) return true;
+                if (!sent) {
+                    /* Preserve the display check before giving TX to a result.
+                     * build_status samples again after the result completes. */
+                    if (!valid_bcd(sensor0())) return stop_runtime(s,STOP_SENSOR);
+                    return true;
+                }
             }
 """+hook))
