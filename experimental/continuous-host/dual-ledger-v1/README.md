@@ -13,3 +13,11 @@ Before integration update the parent file validator, credit reconstruction and l
 ## Parent receipt reader
 
 Apply parent.py to the pinned parent record.c text in a separate v2 build. The original v1 reader expects service immediately after G1L1. A native fixture reproduced rejection of the current worker telemetry prefix with an empty v1 ledger. The v2 reader requires host_rx, host_tx and snapshot before service and handshake. It checks every row's sequence, session, generation bounds, confirmed start and checksum chain, including for the 128-row limit. A separate scorer must still check actual started generations, matching work, proof, request and reply. No complete v2 trial has been qualified.
+
+## ARM integration of the v2 ledger
+
+The first combined build used an old controller header. The staged include path now takes precedence. ARM static assertions on both headers and independent review confirmed a 512-byte in-memory record, proof at offset 324 and the new observation field in former padding at 510. The disk observation byte remains 507.
+
+Checking the linked binaries exposed a second v1 ledger in the parent archive even after replacing its record validator. Compare the original admission, proof ledger and reactor objects in both archives before substitution. Require byte-identical updated objects across the two archives before linking. Both linked checks now contain v2 and no v1 marker. ARM controller replay also verified the actual output ledger header. The revised parent archive passed exact direct prefix, empty and full ledger and negative format cases under QEMU.
+
+The 12 s and 16 s temporary builds both exited 0. Each worker was 3,599,944 bytes and each parent library 174,140 bytes. The linked parent executable was a refusal test harness. It did not run a successful trial. The archived proof test and parent format tests used separate inputs. No single worker receipt was independently scored end to end. No hardware contact, installation, protection qualification or performance result.
