@@ -51,6 +51,12 @@ local function setup()
     t.uptime=seconds
     receive(bytes)
   end
+  function t.status_only(seconds, raw)
+    t.uptime=seconds
+    t.now=1000+seconds
+    receive(8)
+    status({255,85,3,0,math.floor(raw/256),raw%256},{})
+  end
   function t.step(seconds, raw, chip, remaining)
     t.now=1000+seconds+t.wall_offset
     t.uptime=seconds
@@ -65,7 +71,40 @@ local function setup()
   return t
 end
 
+-- A stalled loop cannot command cooling while stalled. Observe just the
+-- decode before control resumes. Fresh telemetry cannot renew a decision.
 local t=setup()
+t.step(0,550)
+t.status_only(70,576)
+assert(t.stats.fan_control_temp_c==57.6 and t.stats.fan_decision_temp_c==55)
+assert(t.stats.fan_decision_uptime_s==0 and t.stats.fan_decision_percent==50)
+assert(t.stats.fan_decisions==1 and t.stats.fan_apply_successes==1)
+-- Synthetic delayed status. With continuing control turns the corrected
+-- reader requests maximum cooling during the gap. A later status must
+-- not rewrite the recorded input for that request.
+t=setup()
+t.step(0,550)
+t.step(20)
+t.step(40)
+t.step(60)
+t.step(70,576)
+t.step(75)
+assert(t.stats.fan_control_temp_c==57.6 and t.stats.fan_decision_uptime_s==60)
+assert(t.stats.fan_decision_reason=="sensor_timeout" and t.stats.fan_decision_temp_c==-999)
+assert(t.stats.fan_decision_percent==100 and t.writes[#t.writes]==100)
+t.step(80)
+assert(t.stats.fan_decision_temp_c==57.6 and t.stats.fan_decision_reason=="curve")
+t=setup()
+t.step(0,550)
+t.step(5,576)
+assert(t.stats.fan_control_temp_c==57.6 and t.stats.fan_decision_temp_c==55)
+assert(t.stats.fan_decision_reason=="curve" and t.stats.fan_decisions==1)
+t.fail=true
+t.step(6,710)
+assert(t.stats.fan_decision_reason=="hot_status" and t.stats.fan_decision_temp_c==71)
+assert(t.stats.fan_decision_percent==100 and t.stats.fan_apply_successes==1)
+assert(t.stats.fan_pwm_source=="pwm_apply_failed")
+t=setup()
 t.step(0,550)
 t.step(20)
 t.step(30)
@@ -75,6 +114,7 @@ assert(t.stats.fan_apply_success_uptime_s==0 and t.stats.fan_decision_percent==5
 assert(#t.writes==1 and t.writes[1]==50 and not t.led)
 t.step(31)
 assert(t.writes[2]==100 and t.stats.sensor_source=="missing", "UART loss must request maximum")
+assert(t.stats.fan_decision_temp_c==-999 and t.stats.fan_decision_reason=="sensor_timeout")
 assert(t.led and t.stats.fault_reasons[1]=="fan_temp_stale")
 t.step(63)
 assert(t.stats.fan_pwm_percent==100 and t.stats.fan_control_temp_c==0)

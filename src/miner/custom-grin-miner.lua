@@ -339,6 +339,8 @@ stats = {
   fan_pwm_duty = 0,
   fan_control_updated_at = "",
   fan_decisions = 0,
+  fan_decision_temp_c = -999,
+  fan_decision_reason = "none",
   fan_decision_percent = 0,
   fan_decision_uptime_s = -1,
   fan_apply_attempts = 0,
@@ -925,7 +927,7 @@ local function apply_fan_pwm(percent)
   return true, duty
 end
 
-local function command_fan(fan_percent, now)
+local function command_fan(fan_percent, now, reason, temp)
   if fan_percent < 30 then fan_percent = 30 end
   if fan_percent > 100 then fan_percent = 100 end
   fan_percent = math.floor(fan_percent + 0.5)
@@ -934,6 +936,10 @@ local function command_fan(fan_percent, now)
   -- A fresh status, a decision and a successful helper call are distinct.
   -- Uptime is sampled at decision entry. -1 means no usable time.
   stats.fan_decisions = (stats.fan_decisions or 0) + 1
+  -- A later sensor update may change fan_control_temp_c between decisions.
+  -- -999 is outside the sensor range and marks a non-temperature fallback.
+  stats.fan_decision_temp_c = temp or -999
+  stats.fan_decision_reason = reason
   stats.fan_decision_percent = fan_percent
   stats.fan_decision_uptime_s = now or -1
   local ok = true
@@ -966,7 +972,7 @@ local function maybe_update_fan_control()
   -- Allow one further attempt on the next turn only if the first failed.
   if fan_clock.retry then
     fan_clock.retry = false
-    command_fan(fan_max_percent, nil)
+    command_fan(fan_max_percent, nil, "clock_retry")
   end
   if not now or fan_clock.bad_read then
     fan_clock.bad_read = false
@@ -974,7 +980,7 @@ local function maybe_update_fan_control()
     if not fan_clock.fault then
       fan_clock.fault = true
       record_fan_error("fan_clock_unavailable")
-      command_fan(fan_max_percent, nil)
+      command_fan(fan_max_percent, nil, "clock_unavailable")
       fan_clock.retry = stats.fan_pwm_source == "pwm_apply_failed"
     end
     return
@@ -991,7 +997,7 @@ local function maybe_update_fan_control()
     if not fan_clock.rx_attempt or now - fan_clock.rx_attempt >= FAN_CONTROL_INTERVAL_SECONDS then
       fan_clock.rx_attempt = now
       last_fan_control_epoch = now
-      command_fan(fan_max_percent, now)
+      command_fan(fan_max_percent, now, "status_age")
     end
     return
   end
@@ -1006,7 +1012,7 @@ local function maybe_update_fan_control()
   if urgent and not expired then
     -- A newly hot status must not wait behind a sysfs subprocess.
     fan_clock.hot = true
-    command_fan(fan_max_percent, now)
+    command_fan(fan_max_percent, now, "hot_status", stats.fan_control_temp_c)
     return
   end
 
@@ -1019,12 +1025,13 @@ local function maybe_update_fan_control()
   if control_temp then
     stats.fan_control_temp_c = control_temp
     local percent = fan_min_percent + ((control_temp - fan_target_c) * 8)
-    command_fan(fan_clock.hot and fan_max_percent or math.max(fan_min_percent, math.min(percent, fan_max_percent)), now)
+    command_fan(fan_clock.hot and fan_max_percent or math.max(fan_min_percent, math.min(percent, fan_max_percent)), now,
+                fan_clock.hot and "hot_sample" or "curve", control_temp)
   elseif expired then
     stats.fan_control_temp_c = 0
     stats.sensor_source = "missing"
     record_fan_error(last_valid_fan_temp_epoch and "live_temp_stale_failsafe" or "live_temp_missing_failsafe")
-    command_fan(fan_max_percent, now)
+    command_fan(fan_max_percent, now, "sensor_timeout")
   elseif not last_valid_fan_temp_epoch then
     stats.sensor_source = "missing"
     record_fan_error("no_live_temp")
