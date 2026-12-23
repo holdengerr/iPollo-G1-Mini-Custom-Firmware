@@ -9,3 +9,7 @@ The pool-facing job stays with the verified work. Exact ID replay, pending and p
 An isolated ARM test used two archived proofs from the V8 generation 63 work, observed during 63 and 64. It exercised asynchronous commits, duplicate handling, displaced receipt lookup, changed tag rejection, revoked retry and historical reopen. Existing staged successor tests agreed on native Linux and ARM for equal tags. Distinct-tag preview and parked successor integration remain untested.
 
 Before integration update the parent file validator, credit reconstruction and lifecycle join, and use the same verified identity in preview and final admission. This fragment is incompatible with the existing v1-only scoring path. No physical deployment or throughput measurement.
+
+## Parent receipt reader
+
+Apply parent.py to the pinned parent record.c text in a separate v2 build. The original v1 reader expects service immediately after G1L1. A native fixture reproduced rejection of the current worker telemetry prefix with an empty v1 ledger. The v2 reader requires host_rx, host_tx and snapshot before service and handshake. It checks every row's sequence, session, generation bounds, confirmed start and checksum chain, including for the 128-row limit. A separate scorer must still check actual started generations, matching work, proof, request and reply. No complete v2 trial has been qualified.
