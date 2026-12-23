@@ -12,8 +12,9 @@ end
 local factory = section("local function record_fan_error(", "local function start_fan_tach_monitor(")
   .. section("local function update_fault_state(", "local function write_stats(")
   .. "\nreturn maybe_update_fan_control, update_fault_state, record_chunk, function(frame, buf)\n"
-  .. section("local now_status = os.time()", "push_bounded(stats.status_frame_samples,")
-  .. "\nend"
+  .. "if false then "
+  .. section("elseif frame[3] == 0x03 and frame[4] == 0", "push_bounded(stats.status_frame_samples,")
+  .. "\nend end"
 
 local function setup()
   local stats = {board_temps_c={}, chip_temps_c={}, chip_status={}, fan_control_errors={}, stratum_connected=true,
@@ -364,4 +365,13 @@ for _,failure in ipairs({false,true}) do
     assert((t.stats.fan_pwm_source=="pwm_apply_failed")==failure)
   end
 end
+-- Recorded A4 control reply. Its payload would otherwise decode as 42.148 C.
+t=setup()
+t.step(0,550)
+local sensor_time=t.stats.sensor_updated_at
+t.step(29,0xa4a4)
+assert(t.stats.uart_status_frames==1 and t.stats.uart_a4_replies==1)
+assert(t.stats.sensor_updated_at==sensor_time and t.stats.last_status_frame_epoch==1000)
+t.step(31)
+assert(t.writes[2]==100 and t.led)
 print("Fan control checks passed with simulated clock, sensor input and PWM helper")

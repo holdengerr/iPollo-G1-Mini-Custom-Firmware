@@ -3179,6 +3179,11 @@ local function main()
               }, DIAG_HEAVY_SAMPLE_LIMIT)
               emit({event = "cmd01", lane = lane, chip = chip, value_hex = value_hex})
               write_stats("running")
+            elseif frame[3] == 0x03 and frame[4] == 0 and frame[5] == 0xa4 and frame[6] == 0xa4 then
+              -- CRC-checked A4 control reply precedes initialization. Its
+              -- payload is not a sensor conversion, even if numerically plausible.
+              stats.uart_frame_type_counts.cmd03 = (stats.uart_frame_type_counts.cmd03 or 0) + 1
+              stats.uart_a4_replies = (stats.uart_a4_replies or 0) + 1
             elseif frame[3] == 0x03 then
               local now_status = os.time()
               local chip = frame[4] or 0
