@@ -17,6 +17,12 @@ else
 fi
 printf '%s' "$stats" | sed 's/[[:space:]]*$//' | sed 's/}$//'
 printf '%s' "$status_extra"
+# The stored mining status can predate this request when mining is stopped.
+now="$(date +%s)"
+case "$now" in
+  ''|*[!0-9]*) ;;
+  *) printf ',"rail_status_epoch":%s' "$now" ;;
+esac
 case "$rail" in
 	'{'*'}') printf ',"rail_telemetry":%s}' "$rail" ;;
 	*) printf '}' ;;

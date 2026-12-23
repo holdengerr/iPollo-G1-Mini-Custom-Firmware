@@ -273,8 +273,8 @@ status_json() {
 			telemetry_age="$(jsonfilter -s "$rail" -e '@.updated_epoch' 2>/dev/null || echo 0)"
 			telemetry_error="$(jsonfilter -s "$rail" -e '@.error' 2>/dev/null || true)"
 			case "$telemetry_age" in ''|*[!0-9]*) telemetry_age=0 ;; esac
-			if [ "$telemetry_age" -gt 0 ]; then telemetry_age=$(( $(date +%s) - telemetry_age )); else telemetry_age=0; fi
-			if [ "$telemetry_age" -le 120 ] && [ "$(jsonfilter -s "$rail" -e '@.ok' 2>/dev/null || echo false)" = "true" ]; then telemetry_health="fresh"
+			if [ "$telemetry_age" -gt 0 ]; then telemetry_age=$(( $(date +%s) - telemetry_age )); else telemetry_age=-1; fi
+			if [ "$telemetry_age" -ge 0 ] && [ "$telemetry_age" -lt 120 ] && [ "$(jsonfilter -s "$rail" -e '@.ok' 2>/dev/null || echo false)" = "true" ]; then telemetry_health="fresh"
 			elif [ "$(jsonfilter -s "$rail" -e '@.ok' 2>/dev/null || echo false)" = "true" ]; then telemetry_health="stale"
 			elif [ "$telemetry_error" = "no_pmbus_values" ]; then telemetry_health="stock-mcu-no-pmbus"
 			else telemetry_health="invalid"; fi
