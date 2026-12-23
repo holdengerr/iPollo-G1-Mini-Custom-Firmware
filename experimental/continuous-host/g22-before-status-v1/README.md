@@ -22,3 +22,19 @@ The MCU stores up to 256 callbacks in a row. It distinguishes runs starting on t
 This improves local retention only. Two events per 256-turn grant require roughly 65536 turns to drain 512 events even before competing traffic. An extended stall can still exceed the 106496-turn event lifetime or overflow the log. Censor gaps as before. Foreground turns are not milliseconds and repeated READY samples cannot count unique proofs. No production clock, physical execution or accepted-work gain is established.
 
 Use trace_pressure.reserve(mcu_directory) on the original staged copy instead of calling overlay.reserve separately. It includes the neighboring scheduling overlay. The staged tree remains a separate dependency.
+
+## Late ACK during a retaining refresh
+
+A previously transmitted result can be acknowledged while STARTED is outstanding. The direct host output path prioritizes a queued result over the awaiting-start check. A partial input frame, pending persistence, rail service and transport drain can delay it. A full queue with no transmitted result has no corresponding valid ACK available.
+
+In a hosted foreground test, the previous proof reached the receiver after issue of the retaining job and before its status. The baseline used a crossing proof buffered in transit. The pregrant version sent the proof after job issue. Both cases finished the eight-byte status with four occupied slots and another READY held. A scripted matching ACK released the first slot. The original 1024-turn lease stayed in effect.
+
+| ACK processing opportunity | Outcome with 0 through 18 transmit bytes available on that turn |
+|---|---|
+| Two turns left | The old result retired and the second RUN occurred. With 64 byte grants on the next turn, all 19 cases completed STARTED. |
+| One turn left | The old result retired and the second RUN occurred in every case. Only 18 available bytes completed STARTED. For 0 through 17 the next step stopped with STOP_TX and the host still knew only launch one. |
+| At deadline | The foreground stopped before consuming the ACK. RUN count stayed at one. |
+
+The status and STARTED transmission share the original job deadline. The pregrant policy improves access to a first transmission but does not reserve time for confirmation after ACK. Missing STARTED cannot distinguish an unlaunched job from a launch followed by incomplete transmission. Keep the job unconfirmed, preserve the last confirmed generation, and do not infer safe retry or power removal from that absence.
+
+This exercise used a hosted MCU foreground, native receiver and injected invalid-result retirement ACK. It did not run the host reactor, verifier, ASIC or a pool. Byte grants and turns are controlled inputs. No occurrence rate or elapsed-time bound follows. A physical test would need the old result ID, ACK retirement, MCU launch and completed confirmation in order to distinguish the two cases.
