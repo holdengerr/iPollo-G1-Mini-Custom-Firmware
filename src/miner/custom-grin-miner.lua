@@ -1316,6 +1316,22 @@ local function update_fault_state(status, now)
   set_fault_led(stats.fault)
 end
 
+-- Preserve the legacy byte count of the JSON with a zero placeholder.
+-- Only splice a unique, complete numeric token in compact LuCI output.
+local function encode_stats(stats, encode)
+  stats.stats_payload_bytes = 0
+  local payload = encode(stats)
+  stats.stats_payload_bytes = #payload
+  local key = '"stats_payload_bytes":0'
+  local first, last = payload:find(key, 1, true)
+  if first and payload:sub(first - 1, first - 1):match("[{,]") and
+      payload:sub(last + 1, last + 1):match("[,}]") and
+      not payload:find(key, last + 1, true) then
+    return payload:sub(1, last - 1) .. tostring(#payload) .. payload:sub(last + 1)
+  end
+  return encode(stats)
+end
+
 local function write_stats(status)
   if status then stats.status = status end
   local now = os.time()
@@ -1383,10 +1399,7 @@ local function write_stats(status)
   local tmp = stats_path .. ".tmp"
   local f = io.open(tmp, "w")
   if f then
-    stats.stats_payload_bytes = 0
-    local payload = json.encode(stats)
-    stats.stats_payload_bytes = #payload
-    payload = json.encode(stats)
+    local payload = encode_stats(stats, json.encode)
     f:write(payload)
     f:write("\n")
     f:close()
