@@ -338,6 +338,12 @@ stats = {
   fan_pwm_percent = 0,
   fan_pwm_duty = 0,
   fan_control_updated_at = "",
+  fan_decisions = 0,
+  fan_decision_percent = 0,
+  fan_decision_uptime_s = -1,
+  fan_apply_attempts = 0,
+  fan_apply_successes = 0,
+  fan_apply_success_uptime_s = -1,
   fan_control_errors = {},
   mcu_ddr_raw = 0,
   mcu_ddr_raw_hex = "",
@@ -887,11 +893,19 @@ local function command_fan(fan_percent, now)
   fan_percent = math.floor(fan_percent + 0.5)
 
   local duty = math.floor(fan_percent * 40000 / 100 + 0.5)
+  -- A fresh status, a decision and a successful helper call are distinct.
+  -- Uptime is sampled at decision entry. -1 means no usable time.
+  stats.fan_decisions = (stats.fan_decisions or 0) + 1
+  stats.fan_decision_percent = fan_percent
+  stats.fan_decision_uptime_s = now or -1
   local ok = true
   if not now or fan_percent ~= last_fan_pwm_percent or not last_fan_pwm_apply_epoch or
       now - last_fan_pwm_apply_epoch >= FAN_PWM_REAPPLY_SECONDS then
+    stats.fan_apply_attempts = (stats.fan_apply_attempts or 0) + 1
     ok, duty = apply_fan_pwm(fan_percent)
     if ok then
+      stats.fan_apply_successes = (stats.fan_apply_successes or 0) + 1
+      stats.fan_apply_success_uptime_s = now or -1
       last_fan_pwm_percent = fan_percent
       last_fan_pwm_apply_epoch = now
     end
