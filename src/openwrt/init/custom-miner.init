@@ -130,7 +130,7 @@ start_debug_capture() {
 	killall g1m-debug-capture >/dev/null 2>&1 || true
 	rm -f "$DEBUG_CAPTURE_PID_FILE" "$file"
 	echo "starting debug UART readback capture on /dev/ttyS2 at ${baud}" >> "$LOG_FILE"
-	start-stop-daemon -S -m -p "$DEBUG_CAPTURE_PID_FILE" -b -x /usr/bin/g1m-debug-capture -- /dev/ttyS2 "$file" "$baud" >> "$LOG_FILE" 2>&1 || true
+	start-stop-daemon 9>&- -S -m -p "$DEBUG_CAPTURE_PID_FILE" -b -x /usr/bin/g1m-debug-capture -- /dev/ttyS2 "$file" "$baud" >> "$LOG_FILE" 2>&1 || true
 }
 
 stop_debug_capture() {
@@ -157,7 +157,112 @@ preflight() {
 	return 0
 }
 
+# An experimental owner can hold the same inode for the whole transfer.
+# Never queue a delayed restart behind a test or unlink the lock file.
+run_with_service_fd() {
+	/usr/bin/flock -n 9 || {
+		echo "custom-miner: service ownership unavailable" >&2
+		return 1
+	}
+	# Keep ownership through synchronous work. Close only at daemon boundaries.
+	"$@"
+}
+
+with_start_lock() {
+	run_with_service_fd "$@"
+} 9>>/var/run/custom-miner.start.lock
+
+# PID and kernel start tick bind delayed work to this supervisor lifetime.
+supervisor_generation() {
+	local pid row
+	read -r pid < "$PID_FILE" || return 1
+	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$pid" -gt 1 ] || return 1
+	read -r row < "/proc/$pid/stat" || return 1
+	case "$row" in "$pid ("*") "*) ;; *) return 1 ;; esac
+	# Strip through the last close parenthesis. Field 22 is now word 20.
+	set -- ${row##*) }
+	case "$1" in R|S|D) ;; *) return 1 ;; esac
+	case "${20}" in ''|*[!0-9]*) return 1 ;; esac
+	printf '%s:%s\n' "$pid" "${20}"
+}
+
+launch_rail() {
+	start-stop-daemon 9>&- -S -m -p /var/run/g1-railmon.pid -b -x /usr/bin/g1-railmon -- --interval "$(cfg rail_telemetry_interval_seconds 30)" --output /tmp/g1-rail-telemetry.json
+}
+
+rail_if_current() {
+	local current
+	current="$(supervisor_generation)" || return 1
+	[ "$current" = "$1" ] || return 1
+	launch_rail
+}
+
+schedule_rail() {
+	local delay
+	if [ "${2:-}" = recovery ]; then
+		delay="$3"
+	else
+		delay="$(cfg rail_telemetry_start_delay_seconds 180)" || return 1
+	fi
+	# Recovery keeps its parent in charge while the delay runs. The
+	# independent protection process must stay active throughout.
+	case "$delay" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$delay" -le 900 ] || return 1
+	if [ "$delay" -eq 0 ] || [ "${2:-}" = recovery ]; then
+		if [ "$delay" -ne 0 ]; then
+			sleep "$delay" 9>&- || return 1
+		fi
+		rail_if_current "$1"
+		return $?
+	fi
+	(
+		exec 9>&-
+		sleep "$delay" && with_start_lock rail_if_current "$1" ||
+			echo "rail launch skipped or failed for $1"
+	) >> "$LOG_FILE" 2>&1 &
+}
+
 start() {
+	# Recovery passes the existing locked description, never a path to open.
+	# Only the owner may use this after confirming reader retirement.
+	if [ "${G1M_RECOVERY_FD:-}" = 9 ]; then
+		unset G1M_RECOVERY_FD
+		[ "${action:-}" = start ] || return 1
+		[ -f /proc/self/fd/9 ] &&
+			[ /proc/self/fd/9 -ef /var/run/custom-miner.start.lock ] || return 1
+		run_with_service_fd recovery_start
+		return $?
+	fi
+	[ -z "${G1M_RECOVERY_FD:-}" ] || return 1
+	with_start_lock miner_start
+}
+
+recovery_ready() {
+	# The launcher must independently verify retirement and protection.
+	# Refuse a still-live supervisor before touching any service state.
+	if [ -e "$PID_FILE" ]; then
+		local previous
+		read -r previous < "$PID_FILE" || return 1
+		case "$previous" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$previous" -gt 1 ] && [ ! -e "/proc/$previous" ] || return 1
+	fi
+	[ -x /usr/bin/g1-railmon ] && [ "$(cfg rail_telemetry_enabled 1)" = 1 ] || return 1
+	recovery_delay="$(cfg rail_telemetry_start_delay_seconds 180)" || return 1
+	case "$recovery_delay" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$recovery_delay" -le 900 ]
+}
+
+recovery_start() {
+	local recovery_delay
+	recovery_ready || return 1
+	# From this point any failure can leave partial startup. Reconcile
+	# actual actors and monitoring before considering another start.
+	miner_start recovery || return 2
+}
+
+miner_start() {
+	local rail_pending=0 generation
 	mkdir -p "$WORKDIR"
 	echo "starting $APP" > "$LOG_FILE"
 	/usr/bin/g1m-config ensure >/dev/null 2>&1 || true
@@ -238,30 +343,39 @@ start() {
 		start-stop-daemon -K -p /var/run/g1-railmon.pid -s TERM >/dev/null 2>&1 || true
 		killall g1-railmon >/dev/null 2>&1 || true
 		rm -f /var/run/g1-railmon.pid
-		(
-			sleep "$(cfg rail_telemetry_start_delay_seconds 180)"
-			[ -f "$PID_FILE" ] || exit 0
-			miner_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-			[ -n "$miner_pid" ] && kill -0 "$miner_pid" 2>/dev/null || exit 0
-			start-stop-daemon -S -m -p /var/run/g1-railmon.pid -b -x /usr/bin/g1-railmon -- --interval "$(cfg rail_telemetry_interval_seconds 30)" --output /tmp/g1-rail-telemetry.json >> "$LOG_FILE" 2>&1 || true
-		) >> "$LOG_FILE" 2>&1 &
+		rail_pending=1
+	elif [ "${1:-}" = recovery ]; then
+		return 1
 	fi
-	start-stop-daemon -S -p "$PID_FILE" -m -b -x "$MINER_SUPERVISOR" -- \
+	start-stop-daemon 9>&- -S -p "$PID_FILE" -m -b -x "$MINER_SUPERVISOR" -- \
 		/usr/bin/lua "$MINER_SCRIPT" 31536000 180 "$STATS_FILE" /dev/ttyS1 1800 0 0 0 1 1 0.614 1 30 >> "$LOG_FILE" 2>&1 || {
 		mark_failure "miner-launch-failed"
 		led_fault
 		return 1
 	}
 	sleep 1
+	if [ "$rail_pending" = 1 ]; then
+		generation="$(supervisor_generation)" || {
+			echo "rail monitor skipped: supervisor generation unavailable" >> "$LOG_FILE"
+			[ "${1:-}" != recovery ] || return 1
+			rail_pending=0
+		}
+	fi
 	start_debug_capture
 	apply_perf_tuning
 	if [ -x /usr/bin/g1m-boot-health ]; then
 		start-stop-daemon -K -p "$HEALTH_PID_FILE" -s TERM >/dev/null 2>&1 || true
-		start-stop-daemon -S -p "$HEALTH_PID_FILE" -m -b -x /usr/bin/g1m-boot-health -- monitor >> "$LOG_FILE" 2>&1 || true
+		start-stop-daemon 9>&- -S -p "$HEALTH_PID_FILE" -m -b -x /usr/bin/g1m-boot-health -- monitor >> "$LOG_FILE" 2>&1 || true
 	fi
 	if [ -x /usr/bin/g1m-history ]; then
 		start-stop-daemon -K -p "$HISTORY_PID_FILE" -s TERM >/dev/null 2>&1 || true
-		start-stop-daemon -S -p "$HISTORY_PID_FILE" -m -b -x /usr/bin/g1m-history -- run >> "$LOG_FILE" 2>&1 || true
+		start-stop-daemon 9>&- -S -p "$HISTORY_PID_FILE" -m -b -x /usr/bin/g1m-history -- run >> "$LOG_FILE" 2>&1 || true
+	fi
+	if [ "$rail_pending" = 1 ]; then
+		schedule_rail "$generation" "${1:-}" "$recovery_delay" >> "$LOG_FILE" 2>&1 || {
+			echo "rail scheduling failed" >> "$LOG_FILE"
+			[ "${1:-}" != recovery ] || return 1
+		}
 	fi
 }
 
@@ -286,7 +400,13 @@ stop() {
 	rm -f "$PID_FILE"
 }
 
-restart() {
+miner_restart() {
 	stop
-	start
+	miner_start
+}
+
+restart() {
+	[ -z "${G1M_RECOVERY_FD:-}" ] || return 1
+	# Acquire before stop, which tears down the rail and tach monitors.
+	with_start_lock miner_restart
 }
