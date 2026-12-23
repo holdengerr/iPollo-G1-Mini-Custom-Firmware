@@ -1,0 +1,103 @@
+-- Run from the repository root with Lua 5.1. Compile the whole reader, then
+-- execute only its sensor/control functions and decoded status branch.
+local file = assert(io.open("src/miner/custom-grin-miner.lua", "rb"))
+local source = file:read("*a")
+file:close()
+assert(loadfile("src/miner/custom-grin-miner.lua"))
+local function section(first, after)
+  local a = assert(source:find(first, 1, true))
+  local b = assert(source:find(after, a, true))
+  return source:sub(a, b - 1)
+end
+local factory = section("local function record_fan_error(", "local function start_fan_tach_monitor(")
+  .. section("local function update_fault_state(", "local function write_stats(")
+  .. "\nreturn maybe_update_fan_control, update_fault_state, function(frame)\n"
+  .. section("local now_status = os.time()", "push_bounded(stats.status_frame_samples,")
+  .. "\nend"
+
+local function setup()
+  local stats = {board_temps_c={}, chip_temps_c={}, chip_status={}, fan_control_errors={}, stratum_connected=true,
+                 seconds_since_valid_job=0, uart_frame_type_counts={}, uart_status_frames=0}
+  local t = {now=1000, sysfs="", writes={}, stats=stats}
+  local env = {
+    stats=stats, start_time=t.now, fan_auto_enabled=true, pwm_helper="fake",
+    fan_min_percent=50, fan_max_percent=100, fan_target_c=55, fan_hard_c=70,
+    FAN_CONTROL_INTERVAL_SECONDS=20, FAN_TEMP_FAILSAFE_SECONDS=30,
+    SENSOR_POLL_INTERVAL_SECONDS=10, FAN_PWM_REAPPLY_SECONDS=120,
+    string=string, math=math, ipairs=ipairs, pairs=pairs, tonumber=tonumber, tostring=tostring,
+    trim=function(v) return v end, shell_quote=function(v) return v end,
+    cmd_output=function() return t.sysfs end,
+    set_fault_led=function(value) t.led=value end,
+    push_bounded=function(list,item) table.insert(list,item) end,
+    os={time=function() return t.now end, date=function() return tostring(t.now) end,
+        execute=function(cmd)
+          if cmd:match("^%[ %-x fake %]") then return 0 end
+          local percent = assert(tonumber(cmd:match("^fake (%d+) ")))
+          table.insert(t.writes, percent)
+          return t.fail and 1 or 0
+        end}
+  }
+  local update, faults, status = setfenv(assert(loadstring(factory, "@fan-control")),env)()
+  function t.step(seconds, raw)
+    t.now=1000+seconds
+    if raw then status({255,85,3,0,math.floor(raw/256),raw%256}) end
+    update()
+    faults("running", t.now)
+    assert(t.led==stats.fault)
+  end
+  return t
+end
+
+local t=setup()
+t.step(0,550)
+t.step(20)
+t.step(30)
+assert(#t.writes==1 and t.writes[1]==50 and not t.led)
+t.step(31)
+assert(t.writes[2]==100 and t.stats.sensor_source=="missing", "UART loss must request maximum")
+assert(t.led and t.stats.fault_reasons[1]=="fan_temp_stale")
+t.step(63)
+assert(t.stats.fan_pwm_percent==100 and t.stats.fan_control_temp_c==0)
+t.step(83,550)
+assert(t.writes[3]==50 and t.stats.sensor_source=="uart_status" and not t.led)
+
+t=setup()
+t.step(0,550)
+t.step(20,0)
+t.step(31)
+assert(t.writes[2]==100, "a zero status must not renew freshness")
+
+t=setup()
+t.step(0,550)
+t.sysfs="test=56000\n"
+t.step(31)
+assert(t.writes[2]==58 and t.stats.sensor_source=="live_sysfs")
+t.sysfs=""
+t.step(51)
+t.step(62)
+assert(t.writes[3]==100, "sysfs loss")
+
+t=setup()
+t.step(0)
+assert(not t.led)
+t.step(31)
+assert(t.writes[1]==100 and t.led, "startup without temperature")
+
+t=setup()
+t.step(0,550)
+t.fail=true
+t.step(31)
+assert(t.writes[2]==100 and t.stats.fan_pwm_source=="pwm_apply_failed")
+assert(table.concat(t.stats.fault_reasons,",")=="fan_temp_stale,fan_pwm_apply_failed")
+assert(t.stats.fan_pwm_percent==50, "failed write must not claim success")
+t.fail=false
+t.step(51)
+assert(t.writes[3]==100 and t.stats.fan_pwm_source=="pwm_control")
+assert(table.concat(t.stats.fault_reasons,",")=="fan_temp_stale")
+t.step(71,710)
+assert(table.concat(t.stats.fault_reasons,",")=="high_temp")
+t.step(102)
+assert(t.led and t.stats.fault_reasons[1]=="fan_temp_stale")
+t.step(122,550)
+assert(not t.led)
+print("Fan control checks passed with simulated clock, sensor input and PWM helper")
