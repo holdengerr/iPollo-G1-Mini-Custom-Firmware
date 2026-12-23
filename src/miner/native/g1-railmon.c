@@ -115,6 +115,10 @@ static void write_json(const char *output, int ok, int core_v, int ddr_v, int cu
                        int power, int vin, int pin, const char *core_dev, const char *ddr_dev) {
   char temp[160];
   FILE *file;
+  /* dev describes VOUT only. These labels identify the requests, without
+   * attesting to the active page, conversion freshness or calibration. */
+  const char *core_source = core_v < 0 ? "missing" :
+      core_dev && !strcmp(core_dev, "0x60-active-mini") ? "vout_command_x2" : "read_vout";
 
   snprintf(temp, sizeof(temp), "%s.tmp", output);
   file = fopen(temp, "w");
@@ -124,13 +128,19 @@ static void write_json(const char *output, int ok, int core_v, int ddr_v, int cu
   if (!ok) fprintf(file, "\"error\":\"no_pmbus_values\",");
   fprintf(file,
           "\"rails\":{\"ddr\":{\"dev\":\"%s\",\"vout_mv\":%d,\"iout_raw\":-1,"
-          "\"iout_a\":-1.0,\"pout_w\":-1},",
-          ddr_dev ? ddr_dev : "profile", ddr_v);
+          "\"iout_a\":-1.0,\"pout_w\":-1,\"vout_source\":\"%s\"},",
+          ddr_dev ? ddr_dev : "profile", ddr_v, ddr_v < 0 ? "missing" : "vout_command_x2");
   fprintf(file,
           "\"core\":{\"dev\":\"%s\",\"vout_mv\":%d,\"iout_raw\":%d,"
-          "\"iout_a\":%.1f,\"pout_w\":%d,\"vin_mv\":%d,\"pin_w\":%d}}}\n",
+          "\"iout_a\":%.1f,\"pout_w\":%d,\"vin_mv\":%d,\"pin_w\":%d,"
+          "\"vout_source\":\"%s\",\"vin_source\":\"%s\",\"iout_source\":\"%s\","
+          "\"pout_source\":\"%s\",\"pin_source\":\"%s\"}}}\n",
           core_dev ? core_dev : "0xc0-active-page", core_v, current,
-          current >= 0 ? current / 10.0 : -1.0, power, vin, pin);
+          current >= 0 ? current / 10.0 : -1.0, power, vin, pin,
+          core_source, vin < 0 ? "missing" : "read_vin",
+          current < 0 ? "missing" : "0xc0-active-page/0x8c",
+          power < 0 ? "missing" : "0xc0-active-page/0x96",
+          pin < 0 ? "missing" : "0xc0-global/0x97");
   fclose(file);
   rename(temp, output);
 }
