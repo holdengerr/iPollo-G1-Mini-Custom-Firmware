@@ -168,11 +168,55 @@ with_start_lock() {
 	"$@"
 } 9>>/var/run/custom-miner.start.lock
 
+# PID and kernel start tick bind delayed work to this supervisor lifetime.
+supervisor_generation() {
+	local pid row
+	read -r pid < "$PID_FILE" || return 1
+	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$pid" -gt 1 ] || return 1
+	read -r row < "/proc/$pid/stat" || return 1
+	case "$row" in "$pid ("*") "*) ;; *) return 1 ;; esac
+	# Strip through the last close parenthesis. Field 22 is now word 20.
+	set -- ${row##*) }
+	case "$1" in R|S|D) ;; *) return 1 ;; esac
+	case "${20}" in ''|*[!0-9]*) return 1 ;; esac
+	printf '%s:%s\n' "$pid" "${20}"
+}
+
+launch_rail() {
+	start-stop-daemon 9>&- -S -m -p /var/run/g1-railmon.pid -b -x /usr/bin/g1-railmon -- --interval "$(cfg rail_telemetry_interval_seconds 30)" --output /tmp/g1-rail-telemetry.json
+}
+
+rail_if_current() {
+	local current
+	current="$(supervisor_generation)" || return 1
+	[ "$current" = "$1" ] || return 1
+	launch_rail
+}
+
+schedule_rail() {
+	local delay
+	delay="$(cfg rail_telemetry_start_delay_seconds 180)" || return 1
+	# Zero delay runs under startup ownership, without locking recursively.
+	case "$delay" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$delay" -le 900 ] || return 1
+	if [ "$delay" -eq 0 ]; then
+		rail_if_current "$1"
+		return $?
+	fi
+	(
+		exec 9>&-
+		sleep "$delay" && with_start_lock rail_if_current "$1" ||
+			echo "rail launch skipped or failed for $1"
+	) >> "$LOG_FILE" 2>&1 &
+}
+
 start() {
 	with_start_lock miner_start
 }
 
 miner_start() {
+	local rail_pending=0 generation
 	mkdir -p "$WORKDIR"
 	echo "starting $APP" > "$LOG_FILE"
 	/usr/bin/g1m-config ensure >/dev/null 2>&1 || true
@@ -253,14 +297,7 @@ miner_start() {
 		start-stop-daemon -K -p /var/run/g1-railmon.pid -s TERM >/dev/null 2>&1 || true
 		killall g1-railmon >/dev/null 2>&1 || true
 		rm -f /var/run/g1-railmon.pid
-		(
-			exec 9>&-
-			sleep "$(cfg rail_telemetry_start_delay_seconds 180)"
-			[ -f "$PID_FILE" ] || exit 0
-			miner_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-			[ -n "$miner_pid" ] && kill -0 "$miner_pid" 2>/dev/null || exit 0
-			start-stop-daemon 9>&- -S -m -p /var/run/g1-railmon.pid -b -x /usr/bin/g1-railmon -- --interval "$(cfg rail_telemetry_interval_seconds 30)" --output /tmp/g1-rail-telemetry.json >> "$LOG_FILE" 2>&1 || true
-		) >> "$LOG_FILE" 2>&1 &
+		rail_pending=1
 	fi
 	start-stop-daemon 9>&- -S -p "$PID_FILE" -m -b -x "$MINER_SUPERVISOR" -- \
 		/usr/bin/lua "$MINER_SCRIPT" 31536000 180 "$STATS_FILE" /dev/ttyS1 1800 0 0 0 1 1 0.614 1 30 >> "$LOG_FILE" 2>&1 || {
@@ -269,6 +306,12 @@ miner_start() {
 		return 1
 	}
 	sleep 1
+	if [ "$rail_pending" = 1 ]; then
+		generation="$(supervisor_generation)" || {
+			echo "rail monitor skipped: supervisor generation unavailable" >> "$LOG_FILE"
+			rail_pending=0
+		}
+	fi
 	start_debug_capture
 	apply_perf_tuning
 	if [ -x /usr/bin/g1m-boot-health ]; then
@@ -278,6 +321,9 @@ miner_start() {
 	if [ -x /usr/bin/g1m-history ]; then
 		start-stop-daemon -K -p "$HISTORY_PID_FILE" -s TERM >/dev/null 2>&1 || true
 		start-stop-daemon 9>&- -S -p "$HISTORY_PID_FILE" -m -b -x /usr/bin/g1m-history -- run >> "$LOG_FILE" 2>&1 || true
+	fi
+	if [ "$rail_pending" = 1 ]; then
+		schedule_rail "$generation" >> "$LOG_FILE" 2>&1 || echo "rail scheduling failed" >> "$LOG_FILE"
 	fi
 }
 
