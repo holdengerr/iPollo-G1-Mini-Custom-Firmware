@@ -745,6 +745,44 @@ local function fan_now()
   return now
 end
 fan_clock.start = fan_now()
+
+-- Timestamps mark serial:read return, not wire arrival or sensor conversion.
+-- Absolute runtime byte positions survive prefix removal and resynchronization.
+-- Keep only numeric read metadata, never copies of UART payloads.
+local function record_chunk(bytes)
+  local at = fan_now()
+  local first = stats.uart_runtime_rx_bytes + 1
+  stats.uart_runtime_rx_bytes = first + bytes - 1
+  stats.uart_rx_chunks = (stats.uart_rx_chunks or 0) + 1
+  stats.uart_rx_last_s = at or -1
+  fan_clock.reads = fan_clock.reads or {}
+  fan_clock.reads[stats.uart_rx_chunks % 64] = {
+    first=first, last=stats.uart_runtime_rx_bytes, at=at, wall=os.time()
+  }
+end
+
+local function status_origin(last, now)
+  local first_read, last_read
+  for _, r in pairs(fan_clock.reads or {}) do
+    if r.first <= last-7 and last-7 <= r.last then first_read = r end
+    if r.first <= last and last <= r.last then last_read = r end
+  end
+  stats.uart_status_end_byte = last
+  stats.uart_status_decode_s = now or -1
+  stats.uart_status_first_read_s = first_read and first_read.at or -1
+  stats.uart_status_last_read_s = last_read and last_read.at or -1
+  if not now or not first_read or not first_read.at or not last_read or
+      not last_read.at or first_read.at > last_read.at or last_read.at > now then
+    stats.uart_status_untracked = (stats.uart_status_untracked or 0) + 1
+    return nil
+  end
+  stats.uart_status_max_buffer_s = math.max(stats.uart_status_max_buffer_s or 0, now-first_read.at)
+  if now-first_read.at > FAN_TEMP_FAILSAFE_SECONDS then
+    stats.uart_status_expired = (stats.uart_status_expired or 0) + 1
+    return nil
+  end
+  return first_read
+end
 local last_sensor_poll_epoch = nil
 local last_valid_live_temp_epoch = nil
 local last_valid_fan_temp_epoch = nil
@@ -948,6 +986,15 @@ local function maybe_update_fan_control()
     if now - fan_clock.recovered_at < FAN_CONTROL_INTERVAL_SECONDS then return end
   end
   fan_clock.fault = false
+  if fan_clock.rx_fault then
+    -- A valid elapsed clock permits retries even if stale frames keep coming.
+    if not fan_clock.rx_attempt or now - fan_clock.rx_attempt >= FAN_CONTROL_INTERVAL_SECONDS then
+      fan_clock.rx_attempt = now
+      last_fan_control_epoch = now
+      command_fan(fan_max_percent, now)
+    end
+    return
+  end
   local origin = last_valid_fan_temp_epoch or fan_clock.start
   local expired = not origin or now - origin > FAN_TEMP_FAILSAFE_SECONDS
   local new_expiry = expired and (not last_fan_control_epoch or
@@ -1385,6 +1432,7 @@ local function update_fault_state(status, now)
     local elapsed = fan_now()
     local origin = last_valid_fan_temp_epoch or fan_clock.start
     if not elapsed or fan_clock.fault then add("fan_clock_unavailable") end
+    if fan_clock.rx_fault then add("fan_status_age_unknown_or_expired") end
     local known = elapsed or fan_clock.last
     if known and (not origin or known - origin > FAN_TEMP_FAILSAFE_SECONDS) then
       add("fan_temp_stale")
@@ -1476,14 +1524,22 @@ local function write_stats(status)
   local tmp = stats_path .. ".tmp"
   local f = io.open(tmp, "w")
   if f then
+    stats.stats_encode_start_s = fan_now() or -1
     stats.stats_payload_bytes = 0
     local payload = json.encode(stats)
     stats.stats_payload_bytes = #payload
     payload = json.encode(stats)
-    f:write(payload)
-    f:write("\n")
-    f:close()
-    os.execute("mv " .. shell_quote(tmp) .. " " .. shell_quote(stats_path))
+    local written = f:write(payload, "\n")
+    local closed = f:close()
+    if written and closed and os.execute("mv " .. shell_quote(tmp) .. " " .. shell_quote(stats_path)) == 0 then
+      -- Visible in the next publication, since this one is already closed.
+      stats.previous_publish_done_s = fan_now() or -1
+      stats.previous_encode_start_s = stats.stats_encode_start_s
+    else
+      stats.stats_publish_errors = (stats.stats_publish_errors or 0) + 1
+    end
+  else
+    stats.stats_publish_errors = (stats.stats_publish_errors or 0) + 1
   end
 end
 
@@ -2889,7 +2945,7 @@ local function main()
 
     local chunk = serial:read(256)
     if chunk and #chunk > 0 then
-      stats.uart_runtime_rx_bytes = stats.uart_runtime_rx_bytes + #chunk
+      record_chunk(#chunk)
       for i = 1, #chunk do buf[#buf + 1] = string.byte(chunk, i) end
     end
     -- Drain coalesced frames even when the next serial read is empty.
@@ -2990,12 +3046,15 @@ local function main()
               stats.last_status_frame_time = os.date("!%Y-%m-%dT%H:%M:%SZ")
               stats.chip_status[chip + 1] = true
               local sampled_at = fan_now()
-              if not sampled_at then
+              local origin = status_origin(stats.uart_runtime_rx_bytes - #buf, sampled_at)
+              if not origin then
+                if sampled_at then fan_clock.rx_fault = true end
                 maybe_update_fan_control()
               elseif decoded.temp_c and decoded.temp_c > 0 then
+                fan_clock.rx_fault, fan_clock.rx_attempt = false, nil
                 stats.chip_temps_c[chip + 1] = decoded.temp_c
-                fan_clock.uart_at[chip + 1] = sampled_at
-                fan_clock.uart_display_time = stats.last_status_frame_time
+                fan_clock.uart_at[chip + 1] = origin.at
+                fan_clock.uart_display_time = os.date("!%Y-%m-%dT%H:%M:%SZ", origin.wall)
                 local temps = uart_temps(sampled_at)
                 stats.board_temps_c = temps
                 stats.sensor_temps_c = temps
@@ -3006,8 +3065,8 @@ local function main()
                 end
                 stats.temp = string.format("%.1f", stats.chip_temp_c)
                 stats.sensor_source = "uart_status"
-                stats.sensor_updated_at = stats.last_status_frame_time
-                last_valid_fan_temp_epoch = sampled_at
+                stats.sensor_updated_at = fan_clock.uart_display_time
+                last_valid_fan_temp_epoch = math.max(last_valid_fan_temp_epoch or 0, origin.at)
                 if stats.fan_control_temp_c >= fan_hard_c and not fan_clock.hot then
                   maybe_update_fan_control()
                 end

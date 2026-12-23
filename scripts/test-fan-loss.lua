@@ -11,7 +11,7 @@ local function section(first, after)
 end
 local factory = section("local function record_fan_error(", "local function start_fan_tach_monitor(")
   .. section("local function update_fault_state(", "local function write_stats(")
-  .. "\nreturn maybe_update_fan_control, update_fault_state, function(frame)\n"
+  .. "\nreturn maybe_update_fan_control, update_fault_state, record_chunk, function(frame, buf)\n"
   .. section("local now_status = os.time()", "push_bounded(stats.status_frame_samples,")
   .. "\nend"
 
@@ -36,7 +36,7 @@ local function setup()
     cmd_output=function() return t.sysfs end,
     set_fault_led=function(value) t.led=value end,
     push_bounded=function(list,item) table.insert(list,item) end,
-    os={time=function() return t.now end, date=function() return tostring(t.now) end,
+    os={time=function() return t.now end, date=function(_, at) return tostring(at or t.now) end,
         execute=function(cmd)
           if cmd:match("^%[ %-x fake %]") then return 0 end
           local percent = assert(tonumber(cmd:match("^fake (%d+) ")))
@@ -44,11 +44,20 @@ local function setup()
           return t.fail and 1 or 0
         end}
   }
-  local update, faults, status = setfenv(assert(loadstring(factory, "@fan-control")),env)()
-  function t.step(seconds, raw, chip)
+  local update, faults, receive, status = setfenv(assert(loadstring(factory, "@fan-control")),env)()
+  stats.uart_runtime_rx_bytes=0
+  function t.read(seconds, bytes)
     t.now=1000+seconds+t.wall_offset
     t.uptime=seconds
-    if raw then status({255,85,3,chip or 0,math.floor(raw/256),raw%256}) end
+    receive(bytes)
+  end
+  function t.step(seconds, raw, chip, remaining)
+    t.now=1000+seconds+t.wall_offset
+    t.uptime=seconds
+    if raw then
+      if not remaining then receive(8) end
+      status({255,85,3,chip or 0,math.floor(raw/256),raw%256},remaining or {})
+    end
     update()
     faults("running", t.now)
     assert(t.led==stats.fault)
@@ -191,4 +200,37 @@ t.fail=true
 for i=32,80 do t.step(i) end
 assert(#t.writes==4, "persistent double fault must not cause a write loop")
 assert(table.concat(t.stats.fault_reasons,",")=="fan_clock_unavailable,fan_temp_stale,fan_pwm_apply_failed")
+t=setup()
+t.read(0,4)
+t.read(3,12)
+t.step(20,550,0,{1,2,3,4,5,6,7,8})
+assert(t.stats.uart_status_first_read_s==0 and t.stats.uart_status_last_read_s==3)
+assert(t.stats.uart_status_decode_s==20 and t.stats.uart_status_end_byte==8)
+assert(t.stats.sensor_updated_at=="1000" and t.stats.last_status_frame_epoch==1020)
+t.step(21,550,0,{})
+assert(t.stats.uart_status_first_read_s==3 and t.stats.sensor_updated_at=="1003")
+t.step(34)
+assert(t.writes[#t.writes]==100 and t.led, "decode must not extend freshness")
+t=setup()
+t.read(0,8)
+t.step(31,550,0,{})
+assert(t.stats.uart_status_expired==1 and t.writes[1]==100 and t.led)
+t=setup()
+for i=1,65 do t.read(0,8) end
+local tail={}
+for i=1,512 do tail[i]=0 end
+t.step(1,550,0,tail)
+assert(t.stats.uart_status_untracked==1 and t.writes[1]==100)
+t=setup()
+t.read(0,16)
+t.fail=true
+t.step(31,550,0,{1,2,3,4,5,6,7,8})
+assert(t.stats.fault_reasons[1]=="fan_status_age_unknown_or_expired")
+t.step(40,550,0,{})
+assert(#t.writes==1)
+t.fail=false
+t.step(51)
+assert(#t.writes==2 and t.writes[2]==100)
+t.step(71,550)
+assert(t.writes[3]==50 and not t.led)
 print("Fan control checks passed with simulated clock, sensor input and PWM helper")
