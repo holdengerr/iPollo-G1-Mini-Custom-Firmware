@@ -83,6 +83,9 @@ normalize_text_file() {
 [ -x "$ARM_CC" ] || { echo "missing ARM compiler: $ARM_CC" >&2; exit 1; }
 mkdir -p "$NATIVE_BUILD_DIR"
 "$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
+	-o "$NATIVE_BUILD_DIR/custom-pwmctl" \
+	"$REPO_ROOT/src/miner/native/custom-pwmctl.c"
+"$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
 	-o "$NATIVE_BUILD_DIR/custom-mcu-loader" \
 	"$REPO_ROOT/src/miner/native/custom-mcu-loader.c"
 "$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
@@ -221,7 +224,7 @@ install -m 0755 "$REPO_ROOT/src/miner/custom-grin-miner.lua" usr/bin/custom-grin
 install -m 0755 "$SRC_OWRT/usr/bin/custom-fantach" usr/bin/custom-fantach
 install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-read" usr/bin/custom-mcu-read
 install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-loader" usr/bin/custom-mcu-loader
-install -m 0755 "$SRC_OWRT/usr/bin/custom-pwmctl" usr/bin/custom-pwmctl
+install -m 0755 "$NATIVE_BUILD_DIR/custom-pwmctl" usr/bin/custom-pwmctl
 install -m 0755 "$SRC_OWRT/usr/bin/custom-serialctl" usr/bin/custom-serialctl
 install -m 0755 "$SRC_OWRT/usr/bin/custom-miner-bootcheck" usr/bin/custom-miner-bootcheck
 install -m 0755 "$LIVE_CUSTOM_MINER_STATUS" usr/bin/custom-miner-status
