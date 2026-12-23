@@ -1020,6 +1020,11 @@ local function maybe_update_fan_control()
     return
   end
 
+  -- Never wait for a sysfs subprocess before acting on expired input.
+  -- Even if the poll recovers a sample, keep this decision for one interval.
+  if expired then
+    command_fan(fan_max_percent, now, "sensor_timeout")
+  end
   poll_live_sensors(now, expired or restored)
   local control_temp = max_valid_temp(stats.board_temps_c)
   if last_valid_live_temp_epoch and now - last_valid_live_temp_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
@@ -1028,6 +1033,7 @@ local function maybe_update_fan_control()
   fan_clock.hot = control_temp and control_temp >= fan_hard_c
   if control_temp then
     stats.fan_control_temp_c = control_temp
+    if expired then return end
     local percent = fan_min_percent + ((control_temp - fan_target_c) * 8)
     command_fan(fan_clock.hot and fan_max_percent or math.max(fan_min_percent, math.min(percent, fan_max_percent)), now,
                 fan_clock.hot and "hot_sample" or "curve", control_temp)
@@ -1035,7 +1041,6 @@ local function maybe_update_fan_control()
     stats.fan_control_temp_c = 0
     stats.sensor_source = "missing"
     record_fan_error(last_valid_fan_temp_epoch and "live_temp_stale_failsafe" or "live_temp_missing_failsafe")
-    command_fan(fan_max_percent, now, "sensor_timeout")
   elseif not last_valid_fan_temp_epoch then
     stats.sensor_source = "missing"
     record_fan_error("no_live_temp")

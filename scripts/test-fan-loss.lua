@@ -33,7 +33,10 @@ local function setup()
               close=function() return true end}
     end},
     trim=function(v) return v end, shell_quote=function(v) return v end,
-    cmd_output=function() return t.sysfs end,
+    cmd_output=function()
+      if t.before_poll then t.before_poll() end
+      return t.sysfs
+    end,
     set_fault_led=function(value) t.led=value end,
     push_bounded=function(list,item) table.insert(list,item) end,
     os={time=function() return t.now end, date=function(_, at) return tostring(at or t.now) end,
@@ -79,6 +82,52 @@ t.status_only(70,576)
 assert(t.stats.fan_control_temp_c==57.6 and t.stats.fan_decision_temp_c==55)
 assert(t.stats.fan_decision_uptime_s==0 and t.stats.fan_decision_percent==50)
 assert(t.stats.fan_decisions==1 and t.stats.fan_apply_successes==1)
+-- M33 snapshot ages: UART 71 s old, fan decision 47 s old. Model a
+-- returning control loop. The optional sensor process may fail to return.
+t=setup()
+t.step(0,550)
+t.step(24)
+local polled=false
+t.before_poll=function()
+  polled=true
+  assert(t.writes[2]==100, "expired temperature must select maximum before sensor polling")
+end
+t.step(71)
+assert(polled and t.led and t.stats.fan_decision_reason=="sensor_timeout")
+assert(t.stats.fan_decisions==3)
+t.before_poll=nil
+t.step(72,550)
+assert(#t.writes==2 and t.stats.fan_decision_percent==100)
+t.step(91,550)
+assert(t.writes[3]==50 and not t.led)
+
+-- Failed maximum request followed by a new sysfs sample. Keep failure
+-- visible and retry on the next scheduled turn using the fresh input.
+for _,raw in ipairs({55000,71000}) do
+  t=setup()
+  t.step(0,550)
+  t.fail=true
+  t.sysfs="test="..raw.."\n"
+  t.step(31)
+  assert(t.stats.fan_pwm_source=="pwm_apply_failed" and t.led)
+  assert(t.stats.fan_pwm_percent==50 and t.stats.fan_decision_temp_c==-999)
+  assert(t.stats.fan_control_temp_c==raw/1000 and #t.writes==2)
+  t.fail=false
+  t.step(32)
+  assert(#t.writes==2)
+  t.step(51)
+  assert(t.writes[3]==(raw==71000 and 100 or 50))
+  assert(t.stats.fan_pwm_source=="pwm_control")
+end
+
+-- A cached maximum is a decision, not another physical write.
+t=setup()
+t.step(0,710)
+t.step(31)
+t.step(32)
+assert(t.stats.fan_control_temp_c==0 and t.stats.fan_decisions==2)
+assert(t.stats.fan_decision_reason=="sensor_timeout" and #t.writes==1)
+
 -- Synthetic delayed status. With continuing control turns the corrected
 -- reader requests maximum cooling during the gap. A later status must
 -- not rewrite the recorded input for that request.
@@ -131,11 +180,14 @@ t=setup()
 t.step(0,550)
 t.sysfs="test=56000\n"
 t.step(31)
-assert(t.writes[2]==58 and t.stats.sensor_source=="live_sysfs")
-t.sysfs=""
+assert(t.writes[2]==100 and t.stats.sensor_source=="live_sysfs")
+assert(t.stats.fan_decision_reason=="sensor_timeout" and #t.writes==2)
 t.step(51)
-t.step(62)
-assert(t.writes[3]==100, "sysfs loss")
+assert(t.writes[3]==58 and t.stats.fan_decision_reason=="curve")
+t.sysfs=""
+t.step(71)
+t.step(82)
+assert(t.writes[4]==100, "sysfs loss")
 
 t=setup()
 t.step(0)
