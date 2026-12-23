@@ -1754,6 +1754,9 @@ local function main()
   os.execute("stty -F " .. shell_quote(tty) .. " 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1")
   local serial = io.open(tty, "r+b")
   if not serial then error("failed to open " .. tty) end
+  -- A reply on this update stream discards unread stdio lookahead.
+  -- Keep the only receive buffer in the reader, including during drain.
+  assert(serial:setvbuf("no"))
   drain_serial(serial, 2000)
   send_frame(serial, "algo-grin", hex_to_bytes(algo_frame_hex))
 
