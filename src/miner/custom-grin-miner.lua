@@ -422,6 +422,10 @@ stats = {
   stale_job_work_suppressed = 0,
   template_requests = 0,
   pending_submit_timeouts = 0,
+  submit_fifo_ok = 0,
+  submit_fifo_uncertain = 0,
+  submit_pending = 0,
+  submit_abandoned = 0,
   duplicate_proof_suppressed = 0,
   stratum_pings = 0,
   stratum_client_reconnects = 0,
@@ -1574,26 +1578,52 @@ local function stratum_alive(st)
   return ok == true or ok == 0
 end
 
+-- Only change SIGPIPE around FIFO I/O. Preserve an inherited ignore
+-- disposition and never replace a custom handler.
+local function fifo_guard()
+  local status = assert(io.open("/proc/self/status", "r"))
+  local text = status:read("*a")
+  status:close()
+  local function pipe_bit(field)
+    local mask = assert(text:match(field .. ":%s*(%x+)"))
+    return math.floor(tonumber(mask:sub(-4),16)/4096)%2 == 1
+  end
+  assert(not pipe_bit("SigCgt"))
+  local inherited = pipe_bit("SigIgn")
+  -- Loading the packaged nixio module itself can ignore SIGPIPE.
+  local n = require("nixio")
+  assert(n.const.SIGPIPE == 13)
+  return function(fn)
+    if not inherited then assert(n.signal(13, "ign")) end
+    local ok, result = pcall(fn)
+    if not inherited then assert(n.signal(13, "dfl")) end
+    return ok and result
+  end
+end
+
+local fifo_call
+local function stratum_send_raw(st, raw)
+  fifo_call = fifo_call or fifo_guard()
+  if not st or not st.writer or st.write_failed then return false end
+  local flushed = fifo_call(function()
+    if not st.writer:write(raw, "\n") then return false end
+    return st.writer:flush()
+  end)
+  if flushed then return true end
+  -- Partial output is uncertain. Keep the failed stream closed to new writes.
+  st.write_failed = true
+  st.failure_at = fan_now()
+  stats.stratum_connected = false
+  return false
+end
+
 local function stratum_send(st, method, params_raw)
   if not st or not st.writer then return nil, "" end
   local id = tostring(st.next_id)
   st.next_id = st.next_id + 1
   local raw = '{"jsonrpc":"2.0","method":"' .. method .. '","id":"' .. id .. '","params":' .. params_raw .. '}'
-  local ok = pcall(function()
-    st.writer:write(raw, "\n")
-    st.writer:flush()
-  end)
-  if not ok then return nil, raw end
+  if not stratum_send_raw(st, raw) then return nil, raw end
   return id, raw
-end
-
-local function stratum_send_raw(st, raw)
-  if not st or not st.writer then return false end
-  local ok = pcall(function()
-    st.writer:write(raw, "\n")
-    st.writer:flush()
-  end)
-  return ok
 end
 
 local function stratum_send_response(st, id, result_raw)
@@ -1603,6 +1633,7 @@ local function stratum_send_response(st, id, result_raw)
 end
 
 local function stratum_poll(st)
+  if st.write_failed then return {} end
   local f = io.open(st.out_file, "r")
   if not f then return {} end
   f:seek("set", st.offset)
@@ -1631,7 +1662,7 @@ local function stratum_poll(st)
 end
 
 local function stratum_stop(st)
-  if st and st.writer then pcall(function() st.writer:close() end) end
+  if st and st.writer then (fifo_call or fifo_guard())(function() st.writer:close() end) end
   if st and st.pid_file then
     os.execute("kill $(cat " .. shell_quote(st.pid_file) .. " 2>/dev/null) >/dev/null 2>&1 || true")
     os.execute("rm -f " .. shell_quote(st.in_fifo or "") .. " " .. shell_quote(st.out_file or "") .. " " .. shell_quote(st.pid_file or ""))
@@ -1715,13 +1746,18 @@ local function main()
   write_stats("starting")
 
   local pending_submit = {}
+  local function abandon_pending()
+    stats.submit_abandoned = stats.submit_abandoned + stats.submit_pending
+    stats.submit_pending = 0
+    pending_submit = {}
+  end
   local st = nil
   local gjt_id = nil
   local awaiting_valid_job_epoch = nil
   local diag_state = { pool_generation = 0, send_seq = 0, pruned_jobs = {}, pruned_by_alias = {}, sent_work = {}, sent_by_alias = {}, alias_owners = {}, collision_by_alias = {}, result_signatures = {}, result_signature_order = {}, result_tail_keys = {}, result_tail_key_order = {}, result_tail_quarantine = {}, last_stock_tail_key = "", last_stock_tail_at = "", last_result_signature = "" }
   local function connect_stratum(reason)
     if st then stratum_stop(st) end
-    pending_submit = {}
+    abandon_pending()
     diag_state.pool_generation = diag_state.pool_generation + 1
     st = stratum_start(cfg.url)
     if reason ~= "startup" then stats.stratum_reconnects = stats.stratum_reconnects + 1 end
@@ -1731,12 +1767,16 @@ local function main()
     stats.last_stratum_byte_time = os.date("!%Y-%m-%dT%H:%M:%SZ")
     awaiting_valid_job_epoch = os.time()
     stratum_send(st, "login", '{"login":"' .. json_escape(cfg.user) .. '","pass":"' .. json_escape(cfg.password ~= "" and cfg.password or "x") .. '","agent":"custom-g1-lua/0.1"}')
+    gjt_id = nil
+    if st.write_failed then return end
     gjt_id = stratum_send(st, "getjobtemplate", "null")
+    if st.write_failed then return end
     stats.template_requests = stats.template_requests + 1
     emit({event = "stratum_connect", reason = reason or "startup", template_id = gjt_id})
   end
 
   connect_stratum("startup")
+  if st.write_failed then stratum_stop(st); error("pool FIFO startup write failed") end
   local initial_job = nil
   local deadline = os.time() + 30
   while os.time() < deadline and not initial_job do
@@ -2197,6 +2237,7 @@ local function main()
     for id, item in pairs(pending_submit) do
       if item.sent_epoch and now - item.sent_epoch > PENDING_SUBMIT_TIMEOUT_SECONDS then
         pending_submit[id] = nil
+        stats.submit_pending = stats.submit_pending - 1
         stats.pending_submit_timeouts = stats.pending_submit_timeouts + 1
       end
     end
@@ -2817,12 +2858,20 @@ local function main()
     prune_pending_submit()
     prune_submitted_proofs()
     local now_for_watchdog = os.time()
-    local stratum_dead = not stratum_alive(st)
+    local stratum_dead = st.write_failed or not stratum_alive(st)
+    local retry_due = true
+    if st.write_failed then
+      local elapsed = fan_now()
+      if not elapsed or not st.failure_at or elapsed < st.failure_at then
+        st.failure_at = elapsed
+      end
+      retry_due = elapsed and elapsed - st.failure_at >= 5
+    end
     local no_stratum_bytes = stats.last_stratum_byte_epoch and now_for_watchdog - stats.last_stratum_byte_epoch > STRATUM_WATCHDOG_SECONDS
     local no_valid_job = (awaiting_valid_job_epoch and now_for_watchdog - awaiting_valid_job_epoch > STRATUM_WATCHDOG_SECONDS)
       or ((not awaiting_valid_job_epoch) and stats.last_valid_job_epoch and now_for_watchdog - stats.last_valid_job_epoch > STRATUM_WATCHDOG_SECONDS)
-    if stratum_dead or no_stratum_bytes or no_valid_job then
-      local reason = stratum_dead and "nc_dead" or (no_stratum_bytes and "stratum_byte_timeout" or "valid_job_timeout")
+    if retry_due and (stratum_dead or no_stratum_bytes or no_valid_job) then
+      local reason = st.write_failed and "fifo_write_failed" or stratum_dead and "nc_dead" or (no_stratum_bytes and "stratum_byte_timeout" or "valid_job_timeout")
       stats.stratum_connected = false
       stats.stratum_disconnect_reason = reason
       latest_job = nil
@@ -2830,7 +2879,7 @@ local function main()
       last_difficulty = nil
       last_pre_pow = nil
       last_work_frames = {}
-      pending_submit = {}
+      abandon_pending()
       submitted = {}
       write_stats("running")
       emit({event = "stratum_watchdog_reconnect", reason = reason})
@@ -2845,13 +2894,16 @@ local function main()
           stats.stratum_connected = false
           stats.stratum_disconnect_reason = "client.reconnect"
           latest_job = nil
-          pending_submit = {}
+          abandon_pending()
           submitted = {}
           if obj.id ~= nil then stratum_send_response(st, obj.id, "true") end
+          last_job_id, last_difficulty, last_pre_pow = nil, nil, nil
+          last_work_frames = {}
           connect_stratum("client.reconnect")
+          break -- remaining lines belong to the previous pool generation
         elseif obj.method == "mining.ping" or obj.method == "ping" then
           stats.stratum_pings = stats.stratum_pings + 1
-          if obj.id ~= nil then stratum_send_response(st, obj.id, '"pong"') end
+          if obj.id ~= nil and not stratum_send_response(st, obj.id, '"pong"') then break end
         elseif tostring(obj.id or "") == tostring(gjt_id) and valid_stratum_job(obj.result) then
           local new_job = obj.result
           stats.last_valid_job_epoch = os.time()
@@ -2975,6 +3027,7 @@ local function main()
             end
           end
           pending_submit[tostring(obj.id)] = nil
+          stats.submit_pending = stats.submit_pending - 1
           write_stats("running")
           emit({event = "submit_response", id = obj.id, result = obj.result or "", error = obj.error})
         end
@@ -3422,6 +3475,8 @@ local function main()
                       adjacent_duplicate_burst_epoch = 0
                       stats.adjacent_duplicate_burst_count = 0
                       local sig_item = note_result_signature(result_diag, "pending", job, submit_id)
+                      stats.submit_fifo_ok = stats.submit_fifo_ok + 1
+                      stats.submit_pending = stats.submit_pending + 1
                       pending_submit[submit_id] = {
                         id6 = job.id6,
                         nonce_hex = nonce_hex,
@@ -3443,6 +3498,7 @@ local function main()
                     else
                       stats.stratum_connected = false
                       stats.stratum_disconnect_reason = "submit_write_failed"
+                      stats.submit_fifo_uncertain = stats.submit_fifo_uncertain + 1
                       stats.skipped_results = stats.skipped_results + 1
                     end
                   else
@@ -3646,7 +3702,7 @@ local function main()
     end
     if enable_soft_refresh then maybe_soft_refresh() end
     local now_ms = monotonic_ms()
-    if resend_interval_ms > 0 and serial and #last_work_frames > 0 and now_ms - last_resend_ms >= resend_interval_ms then
+    if stats.stratum_connected and not st.write_failed and resend_interval_ms > 0 and serial and #last_work_frames > 0 and now_ms - last_resend_ms >= resend_interval_ms then
       last_resend_ms = now_ms
       stats.resends = stats.resends + 1
       stats.last_resend_time = os.date("!%Y-%m-%dT%H:%M:%SZ")
