@@ -7,3 +7,5 @@ Call history(report, rows) after validating the 15-field result rows and continu
 A null result means incomplete observation. An empty list means no observed within-job transition between adjacent extractions. Neither excludes a rescue after the last extraction. A positive bound establishes retained history, never unnecessary recovery, ASIC idle time or lost work. For a protected direct trial compare this evidence with verified proof origins, retirement and credited work before changing the watchdog. No watchdog changes here.
 
 Run python -B watchdog_check.py for arithmetic boundaries.
+
+Call opportunities(report) after the launch and continuity checks. Each closed launch interval permits at most one watchdog-advancing low poll per turn, capped at three recoveries. A stalled pre-replacement status may allow a low poll in the same turn as a capture. Keep those turns in the upper bound. A zero maximum excludes recovery for that interval. A positive maximum cannot establish recovery. Run python -B window_check.py for boundaries.
