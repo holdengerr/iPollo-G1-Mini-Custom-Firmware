@@ -38,3 +38,11 @@ The firmware must publish an odd value before acquisition, then commit the next 
 - For an upper bound on delivery through host validation, a read of a strictly earlier generation provides a lower limit on acquisition time. A fresh request also precedes its own conversion. Use the first check after validation, including millisecond rounding.
 - For a lower bound, a read that has reached the frame even at the largest candidate offset finishes after its conversion. Final-byte validation occurs after the preparse stamp. Only a lower bound above 20 ms demonstrates lateness.
 - Report covered, late and inconclusive counts separately. A repeated temperature value conveys no timing information. No result authorizes operation or establishes physical sampling latency, electrical shutdown or an upper bound on future behavior.
+
+## Keeping the two temperature paths separate
+
+The direct worker uses [freshness.h](freshness.h) to check Linux monotonic timestamps. Supply the previous and current **RAM** floors and their corresponding sensor words to `g1_ram_pair`. Reject a missing sensor flag or a hold separately. A repeated floor must have the same word. Neither a busy read nor another serial message can renew it. At a replacement both the prior and the new reading must still be usable. The parent must verify session, phase, command counts and coherent generations before exposing a reading.
+
+For sequence one on the paired firmware, use `g1_first_bracket` with the reservation **before** the third rail command and the check **after** final-byte validation. The difference between the truncated timestamps must be below 20 ms to include the rounding allowance. Require the post-arm state, a pending request, sequence one and turn zero. Check for expiry even without a complete frame. For a tagged sample use the matching request. For other reports a short parser interval alone cannot establish conversion age.
+
+The worker can call `note_temperature` immediately after validation and again at the next evidence check. An unchanged duplicate preserves the earlier check. Continue to enforce serial continuity, alarms, tagged request expiry and all independent stop requirements. These helpers cannot establish provider qualifications or trip an unresponsive device.

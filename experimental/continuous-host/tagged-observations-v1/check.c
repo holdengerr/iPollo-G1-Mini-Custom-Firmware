@@ -1,9 +1,22 @@
 #include "tagged.h"
 #include "capture.h"
+#include "freshness.h"
 #include <assert.h>
 
 int main(void)
 {
+    assert(g1_first_bracket(900,1000,1018,1019));
+    assert(!g1_first_bracket(900,1000,1018,1020));
+    assert(!g1_first_bracket(900,900,901,902));
+    assert(!g1_first_bracket(900,1000,999,1001));
+    assert(!g1_first_bracket(900,1000,1002,1001));
+    assert(!g1_ram_pair(2000,1000,1999,0x1501,0x1502));
+    assert(!g1_ram_pair(2000,1998,1998,0x1501,0x1502));
+    assert(!g1_ram_pair(2000,1998,1997,0x1501,0x1501));
+    assert(!g1_ram_pair(2000,1998,2001,0x1501,0x1501));
+    assert(!g1_ram_pair(2000,1998,1999,0x1501,0x15a1));
+    assert(!g1_ram_pair(2000,1998,1999,0x1501,0x1951));
+    assert(g1_ram_pair(2000,1001,1001,0x1501,0x1501));
     struct g1_tags log = {0};
     struct g1_tag a = {1000, 1014, 1019, 7, 8192};
     struct g1_tag b = {1402, 1403, 1403, 10, 12437};
