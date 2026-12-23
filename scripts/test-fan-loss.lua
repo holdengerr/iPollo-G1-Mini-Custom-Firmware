@@ -17,14 +17,21 @@ local factory = section("local function record_fan_error(", "local function star
 
 local function setup()
   local stats = {board_temps_c={}, chip_temps_c={}, chip_status={}, fan_control_errors={}, stratum_connected=true,
-                 seconds_since_valid_job=0, uart_frame_type_counts={}, uart_status_frames=0}
-  local t = {now=1000, sysfs="", writes={}, stats=stats}
+                 fan_control_temp_c=0, seconds_since_valid_job=0, seconds_since_last_result=0,
+                 uart_frame_type_counts={}, uart_status_frames=0}
+  local t = {now=1000, uptime=0, wall_offset=0, sysfs="", writes={}, stats=stats}
   local env = {
     stats=stats, start_time=t.now, fan_auto_enabled=true, pwm_helper="fake",
     fan_min_percent=50, fan_max_percent=100, fan_target_c=55, fan_hard_c=70,
     FAN_CONTROL_INTERVAL_SECONDS=20, FAN_TEMP_FAILSAFE_SECONDS=30,
     SENSOR_POLL_INTERVAL_SECONDS=10, FAN_PWM_REAPPLY_SECONDS=120,
     string=string, math=math, ipairs=ipairs, pairs=pairs, tonumber=tonumber, tostring=tostring,
+    io={open=function(path, mode)
+      assert(path=="/proc/uptime" and mode=="r")
+      if t.unavailable then return nil end
+      return {read=function() return t.bad_line or string.format("%.2f 0.00",t.uptime) end,
+              close=function() return true end}
+    end},
     trim=function(v) return v end, shell_quote=function(v) return v end,
     cmd_output=function() return t.sysfs end,
     set_fault_led=function(value) t.led=value end,
@@ -38,9 +45,10 @@ local function setup()
         end}
   }
   local update, faults, status = setfenv(assert(loadstring(factory, "@fan-control")),env)()
-  function t.step(seconds, raw)
-    t.now=1000+seconds
-    if raw then status({255,85,3,0,math.floor(raw/256),raw%256}) end
+  function t.step(seconds, raw, chip)
+    t.now=1000+seconds+t.wall_offset
+    t.uptime=seconds
+    if raw then status({255,85,3,chip or 0,math.floor(raw/256),raw%256}) end
     update()
     faults("running", t.now)
     assert(t.led==stats.fault)
@@ -100,4 +108,82 @@ t.step(102)
 assert(t.led and t.stats.fault_reasons[1]=="fan_temp_stale")
 t.step(122,550)
 assert(not t.led)
+
+t=setup()
+t.step(0,550)
+t.wall_offset=3600
+t.step(20)
+assert(not t.led and #t.writes==1)
+t.wall_offset=-60
+t.step(30)
+assert(not t.led and #t.writes==1)
+t.step(30.01)
+assert(t.led and t.writes[2]==100, "wall-clock rollback hid expiry")
+
+t=setup()
+t.sysfs="test=55000\n"
+t.step(0,550)
+t.step(1,710)
+assert(t.writes[2]==100 and t.led, "hot UART must bypass rate limit")
+for i=2,21 do t.step(i,550,1) end
+assert(t.stats.fan_control_temp_c==71 and t.led and #t.writes==2)
+t.step(41,550,1)
+assert(t.writes[3]==50 and not t.led, "old chip reading must expire independently")
+
+t=setup()
+t.sysfs="test=71000\n"
+t.step(0,550)
+t.step(1,550)
+assert(t.stats.fan_control_temp_c==71 and t.writes[1]==100 and t.led)
+
+t=setup()
+t.step(0,550)
+t.fail=true
+t.step(1,710)
+for i=2,20 do t.step(i,710) end
+assert(#t.writes==2 and t.stats.fan_pwm_source=="pwm_apply_failed")
+t.fail=false
+t.step(21,710)
+assert(t.writes[3]==100 and t.stats.fan_pwm_source=="pwm_control")
+
+t=setup()
+t.step(0,550)
+t.unavailable=true
+for i=1,8 do t.step(i) end
+assert(#t.writes==2 and t.writes[2]==100 and t.stats.fault_reasons[1]=="fan_clock_unavailable")
+t.unavailable=false
+t.bad_line="unparseable"
+t.step(9)
+assert(#t.writes==2 and t.led)
+t.bad_line=nil
+for i=10,19 do
+  t.unavailable=i%2==0
+  t.step(i,550)
+end
+assert(#t.writes==2 and t.led, "intermittent time must not toggle PWM")
+t.step(20,550)
+t.step(40,550)
+assert(t.writes[3]==50 and not t.led)
+t.step(39)
+assert(t.writes[4]==100 and t.led, "regressing uptime")
+
+t=setup()
+t.step(0,550)
+t.unavailable=true
+t.fail=true
+t.step(1)
+assert(t.stats.fan_pwm_source=="pwm_apply_failed" and #t.writes==2)
+t.fail=false
+for i=2,65 do t.step(i) end
+assert(#t.writes==3 and t.writes[3]==100 and t.stats.fan_pwm_percent==100)
+assert(table.concat(t.stats.fault_reasons,",")=="fan_clock_unavailable")
+
+t=setup()
+t.step(0,550)
+t.step(31)
+t.unavailable=true
+t.fail=true
+for i=32,80 do t.step(i) end
+assert(#t.writes==4, "persistent double fault must not cause a write loop")
+assert(table.concat(t.stats.fault_reasons,",")=="fan_clock_unavailable,fan_temp_stale,fan_pwm_apply_failed")
 print("Fan control checks passed with simulated clock, sensor input and PWM helper")

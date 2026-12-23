@@ -722,7 +722,22 @@ local function record_fan_error(msg)
   }, 10)
 end
 
-local last_sensor_poll_epoch = 0
+-- Never compare wall time or its fallback with elapsed fan deadlines.
+local fan_clock = {uart_at={}}
+local function fan_now()
+  local f = io.open("/proc/uptime", "r")
+  local line = f and f:read("*l") or ""
+  if f then f:close() end
+  local now = tonumber(line:match("^(%d+%.%d%d)%s"))
+  if not now or (fan_clock.last and now < fan_clock.last) then
+    fan_clock.bad_read = true
+    return nil
+  end
+  fan_clock.last = now
+  return now
+end
+fan_clock.start = fan_now()
+local last_sensor_poll_epoch = nil
 local last_valid_live_temp_epoch = nil
 local last_valid_fan_temp_epoch = nil
 local max_valid_temp
@@ -735,9 +750,18 @@ local function parse_temp_value(raw)
   return n
 end
 
-local function poll_live_sensors(force)
-  local now = os.time()
-  if not force and now - last_sensor_poll_epoch < SENSOR_POLL_INTERVAL_SECONDS then
+local function uart_temps(now)
+  local temps = {}
+  for chip, at in pairs(fan_clock.uart_at) do
+    if now - at <= FAN_TEMP_FAILSAFE_SECONDS then
+      temps[#temps + 1] = stats.chip_temps_c[chip]
+    end
+  end
+  return temps
+end
+
+local function poll_live_sensors(now, force)
+  if not force and last_sensor_poll_epoch and now - last_sensor_poll_epoch < SENSOR_POLL_INTERVAL_SECONDS then
     return #stats.board_temps_c > 0
   end
   last_sensor_poll_epoch = now
@@ -755,22 +779,33 @@ local function poll_live_sensors(force)
     end
   end
 
-  if max_valid_temp(temps) then
+  local live = max_valid_temp(temps)
+  if live then
+    last_valid_live_temp_epoch = now
+    last_valid_fan_temp_epoch = now
+    fan_clock.live = live
+  end
+  local uart = uart_temps(now)
+  local chip = max_valid_temp(uart)
+  if chip and (not live or chip >= live) then
+    stats.board_temps_c = uart
+    stats.sensor_temps_c = uart
+    stats.sensor_paths = {}
+    stats.chip_temp_c = chip
+    stats.temp = string.format("%.1f", chip)
+    stats.sensor_source = "uart_status"
+    stats.sensor_updated_at = fan_clock.uart_display_time
+    return true
+  end
+  if live then
     stats.board_temps_c = temps
     stats.sensor_temps_c = temps
     stats.sensor_paths = paths
-    stats.chip_temp_c = max_valid_temp(temps) or temps[1]
+    stats.chip_temp_c = live
     stats.temp = string.format("%.1f", stats.chip_temp_c)
     stats.sensor_source = "live_sysfs"
     stats.sensor_updated_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
-    last_valid_live_temp_epoch = now
-    last_valid_fan_temp_epoch = now
     return true
-  end
-
-  if stats.sensor_source == "uart_status" and last_valid_fan_temp_epoch and
-      now - last_valid_fan_temp_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
-    return #stats.board_temps_c > 0
   end
 
   stats.board_temps_c = {}
@@ -824,7 +859,7 @@ local function decode_uart_status_temp(frame)
   }
 end
 
-local last_fan_control_epoch = 0
+local last_fan_control_epoch = nil
 local last_fan_pwm_percent = nil
 local last_fan_pwm_apply_epoch = 0
 
@@ -844,48 +879,15 @@ local function apply_fan_pwm(percent)
   return true, duty
 end
 
-local function maybe_update_fan_control()
-  if not fan_auto_enabled then return end
-  local now = os.time()
-  -- A cached control decision must never renew the sensor deadline. Check
-  -- once on expiry even when the next ordinary fan update is not yet due.
-  local deadline = (last_valid_fan_temp_epoch or start_time) + FAN_TEMP_FAILSAFE_SECONDS
-  local expired = now > deadline
-  if now - last_fan_control_epoch < FAN_CONTROL_INTERVAL_SECONDS and
-      not (expired and last_fan_control_epoch <= deadline) then return end
-  last_fan_control_epoch = now
-
-  poll_live_sensors(expired)
-  local control_temp = max_valid_temp(stats.board_temps_c)
-  local fan_percent = nil
-  if control_temp then
-    stats.fan_control_temp_c = control_temp
-    if control_temp >= fan_hard_c then
-      fan_percent = fan_max_percent
-    else
-      fan_percent = fan_min_percent + ((control_temp - fan_target_c) * 8)
-      if fan_percent < fan_min_percent then fan_percent = fan_min_percent end
-      if fan_percent > fan_max_percent then fan_percent = fan_max_percent end
-    end
-  elseif expired then
-    fan_percent = fan_max_percent
-    stats.fan_control_temp_c = 0
-    stats.sensor_source = "missing"
-    record_fan_error(last_valid_fan_temp_epoch and "live_temp_stale_failsafe" or "live_temp_missing_failsafe")
-  elseif not last_valid_fan_temp_epoch then
-    stats.sensor_source = "missing"
-    record_fan_error("no_live_temp")
-    return
-  end
-
-  if not fan_percent then return end
+local function command_fan(fan_percent, now)
   if fan_percent < 30 then fan_percent = 30 end
   if fan_percent > 100 then fan_percent = 100 end
   fan_percent = math.floor(fan_percent + 0.5)
 
   local duty = math.floor(fan_percent * 40000 / 100 + 0.5)
   local ok = true
-  if fan_percent ~= last_fan_pwm_percent or now - last_fan_pwm_apply_epoch >= FAN_PWM_REAPPLY_SECONDS then
+  if not now or fan_percent ~= last_fan_pwm_percent or not last_fan_pwm_apply_epoch or
+      now - last_fan_pwm_apply_epoch >= FAN_PWM_REAPPLY_SECONDS then
     ok, duty = apply_fan_pwm(fan_percent)
     if ok then
       last_fan_pwm_percent = fan_percent
@@ -901,6 +903,69 @@ local function maybe_update_fan_control()
   stats.fan_pwm_duty = duty
   stats.fan_pwm_source = "pwm_control"
   stats.fan_control_updated_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
+end
+
+local function maybe_update_fan_control()
+  if not fan_auto_enabled then return end
+  local now = fan_now()
+  -- No elapsed-time retry schedule is trustworthy during clock loss.
+  -- Allow one further attempt on the next turn only if the first failed.
+  if fan_clock.retry then
+    fan_clock.retry = false
+    command_fan(fan_max_percent, nil)
+  end
+  if not now or fan_clock.bad_read then
+    fan_clock.bad_read = false
+    fan_clock.recovered_at = nil
+    if not fan_clock.fault then
+      fan_clock.fault = true
+      record_fan_error("fan_clock_unavailable")
+      command_fan(fan_max_percent, nil)
+      fan_clock.retry = stats.fan_pwm_source == "pwm_apply_failed"
+    end
+    return
+  end
+  local restored = fan_clock.fault
+  if restored then
+    -- Intermittent failures must not alternate high and low requests.
+    fan_clock.recovered_at = fan_clock.recovered_at or now
+    if now - fan_clock.recovered_at < FAN_CONTROL_INTERVAL_SECONDS then return end
+  end
+  fan_clock.fault = false
+  local origin = last_valid_fan_temp_epoch or fan_clock.start
+  local expired = not origin or now - origin > FAN_TEMP_FAILSAFE_SECONDS
+  local new_expiry = expired and (not last_fan_control_epoch or
+    (origin and last_fan_control_epoch <= origin + FAN_TEMP_FAILSAFE_SECONDS))
+  local urgent = not fan_clock.hot and stats.fan_control_temp_c >= fan_hard_c
+  if not (restored or urgent or new_expiry) and last_fan_control_epoch and
+      now - last_fan_control_epoch < FAN_CONTROL_INTERVAL_SECONDS then return end
+  last_fan_control_epoch = now
+  if urgent and not expired then
+    -- A newly hot status must not wait behind a sysfs subprocess.
+    fan_clock.hot = true
+    command_fan(fan_max_percent, now)
+    return
+  end
+
+  poll_live_sensors(now, expired or restored)
+  local control_temp = max_valid_temp(stats.board_temps_c)
+  if last_valid_live_temp_epoch and now - last_valid_live_temp_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
+    control_temp = math.max(control_temp or 0, fan_clock.live)
+  end
+  fan_clock.hot = control_temp and control_temp >= fan_hard_c
+  if control_temp then
+    stats.fan_control_temp_c = control_temp
+    local percent = fan_min_percent + ((control_temp - fan_target_c) * 8)
+    command_fan(fan_clock.hot and fan_max_percent or math.max(fan_min_percent, math.min(percent, fan_max_percent)), now)
+  elseif expired then
+    stats.fan_control_temp_c = 0
+    stats.sensor_source = "missing"
+    record_fan_error(last_valid_fan_temp_epoch and "live_temp_stale_failsafe" or "live_temp_missing_failsafe")
+    command_fan(fan_max_percent, now)
+  elseif not last_valid_fan_temp_epoch then
+    stats.sensor_source = "missing"
+    record_fan_error("no_live_temp")
+  end
 end
 
 local function start_fan_tach_monitor()
@@ -1301,7 +1366,11 @@ local function update_fault_state(status, now)
   if uptime > 120 and stats.seconds_since_valid_job > 120 then add("no_recent_job") end
   if uptime > 180 and stats.seconds_since_last_result > 180 then add("no_recent_results") end
   if fan_auto_enabled then
-    if now - (last_valid_fan_temp_epoch or start_time) > FAN_TEMP_FAILSAFE_SECONDS then
+    local elapsed = fan_now()
+    local origin = last_valid_fan_temp_epoch or fan_clock.start
+    if not elapsed or fan_clock.fault then add("fan_clock_unavailable") end
+    local known = elapsed or fan_clock.last
+    if known and (not origin or known - origin > FAN_TEMP_FAILSAFE_SECONDS) then
       add("fan_temp_stale")
     end
     if stats.fan_pwm_source == "pwm_apply_failed" then add("fan_pwm_apply_failed") end
@@ -2875,20 +2944,28 @@ local function main()
               stats.last_status_frame_epoch = now_status
               stats.last_status_frame_time = os.date("!%Y-%m-%dT%H:%M:%SZ")
               stats.chip_status[chip + 1] = true
-              if decoded.temp_c and decoded.temp_c > 0 then
+              local sampled_at = fan_now()
+              if not sampled_at then
+                maybe_update_fan_control()
+              elseif decoded.temp_c and decoded.temp_c > 0 then
                 stats.chip_temps_c[chip + 1] = decoded.temp_c
-                local temps = {}
-                for _, v in pairs(stats.chip_temps_c) do
-                  if tonumber(v) then temps[#temps + 1] = tonumber(v) end
-                end
+                fan_clock.uart_at[chip + 1] = sampled_at
+                fan_clock.uart_display_time = stats.last_status_frame_time
+                local temps = uart_temps(sampled_at)
                 stats.board_temps_c = temps
                 stats.sensor_temps_c = temps
                 stats.chip_temp_c = max_valid_temp(temps) or decoded.temp_c
                 stats.fan_control_temp_c = stats.chip_temp_c
+                if last_valid_live_temp_epoch and sampled_at - last_valid_live_temp_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
+                  stats.fan_control_temp_c = math.max(stats.fan_control_temp_c, fan_clock.live)
+                end
                 stats.temp = string.format("%.1f", stats.chip_temp_c)
                 stats.sensor_source = "uart_status"
                 stats.sensor_updated_at = stats.last_status_frame_time
-                last_valid_fan_temp_epoch = now_status
+                last_valid_fan_temp_epoch = sampled_at
+                if stats.fan_control_temp_c >= fan_hard_c and not fan_clock.hot then
+                  maybe_update_fan_control()
+                end
               end
               push_bounded(stats.status_frame_samples, {
                 at = stats.last_status_frame_time,
