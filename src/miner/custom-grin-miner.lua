@@ -969,6 +969,17 @@ local function command_fan(fan_percent, now, reason, temp)
   stats.fan_control_updated_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
 end
 
+function fan_clock.unavailable()
+  fan_clock.bad_read = false
+  fan_clock.recovered_at = nil
+  if not fan_clock.fault then
+    fan_clock.fault = true
+    record_fan_error("fan_clock_unavailable")
+    command_fan(fan_max_percent, nil, "clock_unavailable")
+    fan_clock.retry = stats.fan_pwm_source == "pwm_apply_failed"
+  end
+end
+
 local function maybe_update_fan_control()
   if not fan_auto_enabled then return end
   local now = fan_now()
@@ -978,17 +989,7 @@ local function maybe_update_fan_control()
     fan_clock.retry = false
     command_fan(fan_max_percent, nil, "clock_retry")
   end
-  if not now or fan_clock.bad_read then
-    fan_clock.bad_read = false
-    fan_clock.recovered_at = nil
-    if not fan_clock.fault then
-      fan_clock.fault = true
-      record_fan_error("fan_clock_unavailable")
-      command_fan(fan_max_percent, nil, "clock_unavailable")
-      fan_clock.retry = stats.fan_pwm_source == "pwm_apply_failed"
-    end
-    return
-  end
+  if not now or fan_clock.bad_read then return fan_clock.unavailable() end
   local restored = fan_clock.fault
   if restored then
     -- Intermittent failures must not alternate high and low requests.
@@ -1026,7 +1027,23 @@ local function maybe_update_fan_control()
     command_fan(fan_max_percent, now, "sensor_timeout")
   end
   poll_live_sensors(now, expired or restored)
-  local control_temp = max_valid_temp(stats.board_temps_c)
+  -- The sysfs subprocess can outlast the original input's remaining lifetime.
+  -- Keep the high request through this turn even if the poll recovered data.
+  local returned = fan_now()
+  -- Preserve hot observations for fault reporting even on a fallback path.
+  -- A cool result must not clear a previous alarm while timing is uncertain.
+  local observed = max_valid_temp(stats.board_temps_c)
+  if observed and observed >= fan_hard_c then
+    stats.fan_control_temp_c = math.max(stats.fan_control_temp_c, observed)
+  end
+  if not returned or fan_clock.bad_read then return fan_clock.unavailable() end
+  if not expired and returned - origin > FAN_TEMP_FAILSAFE_SECONDS then
+    last_fan_control_epoch = returned
+    command_fan(fan_max_percent, returned, "poll_timeout")
+    return
+  end
+  now = returned
+  local control_temp = observed
   if last_valid_live_temp_epoch and now - last_valid_live_temp_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
     control_temp = math.max(control_temp or 0, fan_clock.live)
   end

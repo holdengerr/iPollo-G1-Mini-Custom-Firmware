@@ -325,4 +325,43 @@ t.step(51)
 assert(#t.writes==2 and t.writes[2]==100)
 t.step(71,550)
 assert(t.writes[3]==50 and not t.led)
+-- A poll entered at age 29 can return after the input has expired.
+t=setup()
+t.step(0,550)
+t.before_poll=function() t.uptime=31 end
+t.step(29)
+assert(t.writes[2]==100 and t.stats.fan_decision_reason=="poll_timeout")
+assert(t.stats.fan_decision_uptime_s==31 and t.led)
+t=setup()
+t.step(0,550)
+t.sysfs="test=55000\n"
+t.before_poll=function() t.uptime=31 end
+t.fail=true
+t.step(29)
+assert(t.writes[2]==100 and t.stats.fan_pwm_source=="pwm_apply_failed" and t.led)
+t.fail=false
+t.before_poll=nil
+t.step(32)
+assert(#t.writes==2 and t.led)
+t.step(51)
+assert(t.writes[3]==50 and not t.led)
+t=setup()
+t.step(0,550)
+t.before_poll=function() t.unavailable=true end
+t.step(29)
+assert(t.writes[2]==100 and t.stats.fan_decision_reason=="clock_unavailable")
+for _,failure in ipairs({false,true}) do
+  for _,loss in ipairs({false,true}) do
+    t=setup()
+    t.step(0,550)
+    t.sysfs="test=71000\n"
+    t.before_poll=function() t.uptime=31; t.unavailable=loss end
+    t.fail=failure
+    t.step(29)
+    assert(t.writes[2]==100 and t.stats.fan_decision_temp_c==-999)
+    assert(t.stats.fan_control_temp_c==71 and t.led)
+    assert(table.concat(t.stats.fault_reasons,","):find("high_temp",1,true))
+    assert((t.stats.fan_pwm_source=="pwm_apply_failed")==failure)
+  end
+end
 print("Fan control checks passed with simulated clock, sensor input and PWM helper")
