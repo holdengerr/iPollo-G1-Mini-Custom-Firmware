@@ -130,7 +130,7 @@ start_debug_capture() {
 	killall g1m-debug-capture >/dev/null 2>&1 || true
 	rm -f "$DEBUG_CAPTURE_PID_FILE" "$file"
 	echo "starting debug UART readback capture on /dev/ttyS2 at ${baud}" >> "$LOG_FILE"
-	start-stop-daemon -S -m -p "$DEBUG_CAPTURE_PID_FILE" -b -x /usr/bin/g1m-debug-capture -- /dev/ttyS2 "$file" "$baud" >> "$LOG_FILE" 2>&1 || true
+	start-stop-daemon 9>&- -S -m -p "$DEBUG_CAPTURE_PID_FILE" -b -x /usr/bin/g1m-debug-capture -- /dev/ttyS2 "$file" "$baud" >> "$LOG_FILE" 2>&1 || true
 }
 
 stop_debug_capture() {
@@ -157,7 +157,22 @@ preflight() {
 	return 0
 }
 
+# An experimental owner can hold the same inode for the whole transfer.
+# Never queue a delayed restart behind a test or unlink the lock file.
+with_start_lock() {
+	/usr/bin/flock -n 9 || {
+		echo "custom-miner: service ownership unavailable" >&2
+		return 1
+	}
+	# Keep ownership through synchronous work. Close only at daemon boundaries.
+	"$@"
+} 9>>/var/run/custom-miner.start.lock
+
 start() {
+	with_start_lock miner_start
+}
+
+miner_start() {
 	mkdir -p "$WORKDIR"
 	echo "starting $APP" > "$LOG_FILE"
 	/usr/bin/g1m-config ensure >/dev/null 2>&1 || true
@@ -239,14 +254,15 @@ start() {
 		killall g1-railmon >/dev/null 2>&1 || true
 		rm -f /var/run/g1-railmon.pid
 		(
+			exec 9>&-
 			sleep "$(cfg rail_telemetry_start_delay_seconds 180)"
 			[ -f "$PID_FILE" ] || exit 0
 			miner_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
 			[ -n "$miner_pid" ] && kill -0 "$miner_pid" 2>/dev/null || exit 0
-			start-stop-daemon -S -m -p /var/run/g1-railmon.pid -b -x /usr/bin/g1-railmon -- --interval "$(cfg rail_telemetry_interval_seconds 30)" --output /tmp/g1-rail-telemetry.json >> "$LOG_FILE" 2>&1 || true
+			start-stop-daemon 9>&- -S -m -p /var/run/g1-railmon.pid -b -x /usr/bin/g1-railmon -- --interval "$(cfg rail_telemetry_interval_seconds 30)" --output /tmp/g1-rail-telemetry.json >> "$LOG_FILE" 2>&1 || true
 		) >> "$LOG_FILE" 2>&1 &
 	fi
-	start-stop-daemon -S -p "$PID_FILE" -m -b -x "$MINER_SUPERVISOR" -- \
+	start-stop-daemon 9>&- -S -p "$PID_FILE" -m -b -x "$MINER_SUPERVISOR" -- \
 		/usr/bin/lua "$MINER_SCRIPT" 31536000 180 "$STATS_FILE" /dev/ttyS1 1800 0 0 0 1 1 0.614 1 30 >> "$LOG_FILE" 2>&1 || {
 		mark_failure "miner-launch-failed"
 		led_fault
@@ -257,11 +273,11 @@ start() {
 	apply_perf_tuning
 	if [ -x /usr/bin/g1m-boot-health ]; then
 		start-stop-daemon -K -p "$HEALTH_PID_FILE" -s TERM >/dev/null 2>&1 || true
-		start-stop-daemon -S -p "$HEALTH_PID_FILE" -m -b -x /usr/bin/g1m-boot-health -- monitor >> "$LOG_FILE" 2>&1 || true
+		start-stop-daemon 9>&- -S -p "$HEALTH_PID_FILE" -m -b -x /usr/bin/g1m-boot-health -- monitor >> "$LOG_FILE" 2>&1 || true
 	fi
 	if [ -x /usr/bin/g1m-history ]; then
 		start-stop-daemon -K -p "$HISTORY_PID_FILE" -s TERM >/dev/null 2>&1 || true
-		start-stop-daemon -S -p "$HISTORY_PID_FILE" -m -b -x /usr/bin/g1m-history -- run >> "$LOG_FILE" 2>&1 || true
+		start-stop-daemon 9>&- -S -p "$HISTORY_PID_FILE" -m -b -x /usr/bin/g1m-history -- run >> "$LOG_FILE" 2>&1 || true
 	fi
 }
 
@@ -286,7 +302,12 @@ stop() {
 	rm -f "$PID_FILE"
 }
 
-restart() {
+miner_restart() {
 	stop
-	start
+	miner_start
+}
+
+restart() {
+	# Acquire before stop, which tears down the rail and tach monitors.
+	with_start_lock miner_restart
 }
