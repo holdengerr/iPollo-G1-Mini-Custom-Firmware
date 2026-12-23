@@ -1,0 +1,11 @@
+# Separate wire observation from verified work in the proof ledger
+
+Experimental G1PL0002 only. Apply overlay.py once to a disposable direct host source tree. The caller must independently establish both identities and eligibility before using pl_commit_origin. Ordinary pl_commit and preview still use the wire generation for both. No new submission path is enabled.
+
+New files retain the 512-byte row. Bytes 28 through 31 hold the matched job. Byte 507 holds the observed generation under the existing row checksum. The supported range is 1 through AD_JOBS (240), with origin no later than observation. The format rejects v1 files. Never convert frozen ledgers in place.
+
+The pool-facing job stays with the verified work. Exact ID replay, pending and parked rows and archived ACK lookup bind the wire generation. The duplicate proof key ignores observation changes. Reopened historical rows cannot grant live ACK authority.
+
+An isolated ARM test used two archived proofs from the V8 generation 63 work, observed during 63 and 64. It exercised asynchronous commits, duplicate handling, displaced receipt lookup, changed tag rejection, revoked retry and historical reopen. Existing staged successor tests agreed on native Linux and ARM for equal tags. Distinct-tag preview and parked successor integration remain untested.
+
+Before integration update the parent file validator, credit reconstruction and lifecycle join, and use the same verified identity in preview and final admission. This fragment is incompatible with the existing v1-only scoring path. No physical deployment or throughput measurement.
