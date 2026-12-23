@@ -1833,7 +1833,8 @@ local function main()
   write_stats("starting")
   stop_stock()
   os.execute("stty -F " .. shell_quote(tty) .. " 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1")
-  local serial = io.open(tty, "r+b")
+  -- musl close-on-exec keeps stats and sensor helpers off the mining UART.
+  local serial = io.open(tty, "r+be")
   if not serial then error("failed to open " .. tty) end
   -- A reply on this update stream discards unread stdio lookahead.
   -- Keep the only receive buffer in the reader, including during drain.
