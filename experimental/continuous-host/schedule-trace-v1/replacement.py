@@ -102,3 +102,27 @@ def status_gaps(jobs,initial,stamps,enter):
     need(jobs[len(jobs)]["issue_ms"]<=enter and enter-prev<20000)
     return dict(status_ms=stamps,initial_to_first_ms=gaps[0],
                 successive_gaps_ms=gaps[1:],minimum_interstatus_margin_ms=20000-max(gaps))
+
+
+def launch_turns(jobs,queries):
+    """Enclose fresh commits using authenticated, ordered Q rows only."""
+    limit=2097152
+    bounds=[]
+    for g in range(1,len(jobs)+1):
+        job=jobs[g]
+        # A status can precede commit. Use the observation of STARTED.
+        lo=max((q[2] for q in queries if q[5]<job["issue_ms"]),default=0)
+        hi=min((q[2] for q in queries if q[3]>job["first_started_observation_ms"]),default=None)
+        need(hi is None or hi>=lo)
+        bounds.append((lo,hi))
+    result=[]
+    for g,((left,right),(next_left,next_right)) in enumerate(zip(bounds,bounds[1:]),1):
+        low=max(0,next_left-right) if right is not None else 0
+        high=next_right-left if next_right is not None else None
+        need(high is None or high>=low)
+        # Ignore all matching ACK renewals for this counterfactual.
+        result.append(dict(previous_generation=g,generation=g+1,
+            refresh=jobs[g+1]["refresh"],minimum_turns=low,maximum_turns=high,
+            guaranteed_spare_turns_without_ack=limit-high if high is not None and high<limit else None,
+            reaches_limit_without_ack=low>=limit))
+    return result

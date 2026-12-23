@@ -1,5 +1,5 @@
 """Offline registration boundaries. No proof or trial credit."""
-from replacement import timeline, status_gaps, MASK
+from replacement import launch_turns, timeline, status_gaps, MASK
 
 if not __debug__:
     raise SystemExit("Keep assertions enabled")
@@ -66,3 +66,18 @@ for issue,status,enter in ((16400,19400,20000),(16400,16425,36425)):
         continue
     raise AssertionError("launch or final status lapse")
 print("Registration, replacement, rollover, status and drain checks passed")
+
+
+# Exact endpoint ties do not provide order within a millisecond.
+a={1:dict(issue_ms=100,first_started_observation_ms=110),
+   2:dict(issue_ms=16100,first_started_observation_ms=16110,refresh=True)}
+q=[[1,2,100,110,111,112],[2,3,200,500,501,502],
+   [3,4,1900000,16000,16001,16002],[4,5,1950000,16110,16111,16112],
+   [5,6,2000000,16200,16201,16202]]
+r=launch_turns(a,q)[0]
+assert r["minimum_turns"]==1899800 and r["maximum_turns"]==2000000
+assert r["guaranteed_spare_turns_without_ack"]==97152
+assert launch_turns(a,q[:-1])[0]["maximum_turns"] is None
+q[2][2],q[3][2],q[4][2]=2097352,2100000,2200000
+assert launch_turns(a,q)[0]["reaches_limit_without_ack"]
+print("Launch turn intervals, open tail and no-ACK limit passed")
