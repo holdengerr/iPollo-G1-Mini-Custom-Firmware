@@ -1713,13 +1713,30 @@ end
 -- Process-local comparison only. Never use history for admission or ACKs.
 -- Classify each bad reply by the strongest match in the last 12 good ones.
 local function result_history()
+  -- A positive sequence number stays truthy after its proof leaves the ring.
+  local sent, sequence = {}, 0
+  local repeats = {same = 0, changed = 0, unavailable = 0}
+  stats.submit_key_proof_comparison = repeats
   local recent, next_slot = {}, 1
   local counts = {body = 0, nonce_proof = 0, prefix_only = 0, unseen = 0}
   stats.bad_result_vs_prior_good = counts
   local bytes = unpack or table.unpack
-  return function(frame, good)
+  local adjacent = {body = 0, nonce_proof = 0, proof_changed = 0, nonce_changed = 0, missing = 0}
+  stats.adjacent_suppressed_vs_previous = adjacent
+  return function(frame, good, suppressed)
     local body = string.char(bytes(frame, 1, 184))
     if good then
+      if suppressed then
+        local prior = recent[(next_slot - 2) % 12 + 1]
+        local key = "missing"
+        if prior then
+          if prior == body then key = "body"
+          elseif prior:sub(5, 12) ~= body:sub(5, 12) then key = "nonce_changed"
+          elseif prior:sub(13, 180) ~= body:sub(13, 180) then key = "proof_changed"
+          else key = "nonce_proof" end
+        end
+        adjacent[key] = adjacent[key] + 1
+      end
       recent[next_slot] = body
       next_slot = next_slot % 12 + 1
       return
@@ -1734,11 +1751,23 @@ local function result_history()
       end
     end
     counts[key] = counts[key] + 1
+  end, function(frame, previous, record)
+    if record then
+      sequence = sequence + 1
+      sent[(sequence - 1) % 12 + 1] = string.char(bytes(frame, 13, 180))
+      return sequence
+    end
+    local key = "unavailable"
+    if previous and sequence - previous < 12 then
+      local proof = sent[(previous - 1) % 12 + 1]
+      key = proof == string.char(bytes(frame, 13, 180)) and "same" or "changed"
+    end
+    repeats[key] = repeats[key] + 1
   end
 end
 
 local function main()
-  local observe_result = result_history()
+  local observe_result, observe_submit = result_history()
   if cfg.url == "" or cfg.user == "" then error("missing pool config") end
   emit({event = "miner_start", duration = duration, dwell = dwell, pool = cfg.url})
   ddr_load_accounting()
@@ -3200,7 +3229,6 @@ local function main()
               serial:write(hex_to_bytes(ack_hex))
               serial:flush()
               stats.uart_result_acks = stats.uart_result_acks + 1
-              observe_result(frame, true)
               local candidate_full = hex_range(frame, 5, 12)
               local candidates = nonce_aliases(candidate_full)
               local result_lane_byte = frame[7] or 0
@@ -3216,6 +3244,7 @@ local function main()
               elseif tail_matches_previous then
                 stats.adjacent_duplicate_tail_only_ignored = stats.adjacent_duplicate_tail_only_ignored + 1
               end
+              observe_result(frame, true, stock_adjacent_duplicate)
               diag_state.last_stock_tail_key = result_diag.stock_tail_key or ""
               diag_state.last_stock_tail_at = result_diag.at
               diag_state.last_result_signature = result_diag.signature or ""
@@ -3469,7 +3498,7 @@ local function main()
                     local sent = stratum_send_raw(st, raw)
                     if sent then
                       if matched_alias_kind == "mid4" then stats.result_mid4_alias_submits = stats.result_mid4_alias_submits + 1 end
-                      submitted[key] = true
+                      submitted[key] = observe_submit(frame, nil, true)
                       submitted_proofs[proof_key] = now
                       adjacent_duplicate_burst_count = 0
                       adjacent_duplicate_burst_epoch = 0
@@ -3509,6 +3538,7 @@ local function main()
                   local sig_item = note_result_signature(result_diag, "suppressed", job, "")
                   local dup_diag = classify_duplicate_result(result_diag, job, sig_item, "after_submit")
                   stats.duplicate_submit_key_repeat = stats.duplicate_submit_key_repeat + 1
+                  observe_submit(frame, submitted[key], false)
                   stats.duplicate_result_frames = stats.duplicate_result_frames + 1
                   if matched_alias_kind == "mid4" then stats.result_mid4_alias_duplicates = stats.result_mid4_alias_duplicates + 1 end
                   ddr_account_event("duplicates_by_ddr", 1)
