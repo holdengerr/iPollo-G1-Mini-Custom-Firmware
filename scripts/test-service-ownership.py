@@ -23,36 +23,43 @@ with tempfile.TemporaryDirectory() as work:
     path = Path(work) / "ownership"
     # Refuse to exercise any service body on the test host.
     assert source.count("/usr/bin/flock -n 9") == 1
-    assert source.count("/var/run/custom-miner.start.lock") == 1
+    assert source.count("/var/run/custom-miner.start.lock") == 2
     # Exclude hardware functions entirely, even if their names change.
     assert all("9>&-" in line for line in source.splitlines()
                if "start-stop-daemon" in line and " -S " in line)
     delayed = source.split('sleep "$delay" && with_start_lock rail_if_current')[0]
     assert delayed.rstrip().endswith("exec 9>&-")
-    entry = source[source.index("with_start_lock() {"):source.index("miner_start() {")]
+    entry = source[source.index("run_with_service_fd() {"):source.index("miner_start() {")]
     entry = entry[:entry.index("launch_rail() {")] + entry[entry.index("rail_if_current() {"):]
     entry += source[source.index("miner_restart() {"):]
+    entry = entry.replace("/usr/bin/g1-railmon", "rail-tool")
     script.write_text(entry.replace("/usr/bin/flock", lock).replace(
         "/var/run/custom-miner.start.lock", "ownership") + """
 PID_FILE=miner.pid
 LOG_FILE=rail.log
 launch_rail() { echo launched >> launches; }
-cfg() { echo "$mode"; }
+cfg() {
+    if [ "$1" = rail_telemetry_enabled ] && [ "$mode" != 0 ]; then echo 1; else echo "$mode"; fi
+}
 test_schedule() {
     generation="$(supervisor_generation)" || return 1
     schedule_rail "$generation"
 }
 stop() { echo stop; }
 miner_start() {
+    [ -z "$G1M_RECOVERY_FD" ] || return 21
     echo start
     case "$mode" in
+        1) echo "$$" > miner.pid; schedule_rail "$(supervisor_generation)" "$1" "$recovery_delay" ;;
         wait) read -r done ;;
-        fail) return 17 ;;
+        fail|3) return 17 ;;
         child) (exec 9>&-; sleep 3; :) >/dev/null 2>&1 & echo "$!" ;;
     esac
 }
+action=$1
 mode=$2
 case "$1" in
+    ready) recovery_ready ;;
     schedule) with_start_lock test_schedule; wait ;;
     check) with_start_lock rail_if_current "$mode" ;;
     start) start ;; restart) restart ;; stop) stop ;; esac
@@ -63,11 +70,42 @@ case "$1" in
         assert result.returncode == code, result
         assert result.stdout.splitlines() == list(lines), result
 
+    def recovery(fd, mode="2", code=0, lines=("start",), action="start"):
+        # Reproduce the launcher mapping without retaining a second descriptor.
+        command = f'exec 9>&{fd} {fd}>&-; exec "$@"' if fd != 9 else 'exec "$@"'
+        proc = subprocess.run(["sh", "-c", command, "map", *shell, script, action, mode],
+                              env=dict(os.environ, G1M_RECOVERY_FD="9"), pass_fds=(fd,),
+                              cwd=work, capture_output=True, text=True, timeout=3)
+        assert proc.returncode == code and proc.stdout.splitlines() == list(lines), proc
+
+    tool = Path(work) / "rail-tool"
+    tool.touch(mode=0o700)
+    run("ready", "0", code=1)
+    run("ready", "1")
+    run("ready", "901", code=1)
+    live = Path(work) / "miner.pid"
+    live.write_text(f"{os.getpid()}\n")
+    run("ready", "1", code=1)
+    live.unlink()
     with path.open("a") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run("start", code=1)
         run("restart", code=1)
         run("stop", lines=["stop"])
+        with path.open("a") as other, (Path(work) / "wrong").open("a") as wrong:
+            recovery(other.fileno(), code=1, lines=())
+            recovery(wrong.fileno(), code=1, lines=())
+        recovery(owner.fileno(), "fail", 1, ())
+        recovery(owner.fileno(), "3", 2)
+        run("restart", code=1)
+        recovery(owner.fileno())
+
+        recovery(owner.fileno(), "1")
+        assert (Path(work) / "launches").read_text() == "launched\n"
+        (Path(work) / "launches").unlink()
+        run("start", code=1)
+    with path.open("a") as unlocked:
+        recovery(unlocked.fileno(), code=1, lines=(), action="restart")
     run("start", "fail", 17, ["start"])
     run("restart", lines=["stop", "start"])
     with subprocess.Popen([*shell, script, "restart", "wait"], cwd=work,
