@@ -1,4 +1,5 @@
 #include "tagged.h"
+#include "capture.h"
 #include <assert.h>
 
 int main(void)
@@ -18,5 +19,15 @@ int main(void)
     for (unsigned i=1; i<=G1_TAG_CAP; ++i)
         assert(g1_tag_append(&log, i, (struct g1_tag){i,i,i,i,i}));
     assert(!g1_tag_append(&log, 193, (struct g1_tag){193,193,193,193,193}));
+    struct temperatures stream = {0};
+    assert(note_temperature(&stream,1,0,1,112,114));
+    assert(note_temperature(&stream,1,0,1,112,118));
+    assert(note_temperature(&stream,2,16,65,513,518));
+    FILE *out = tmpfile();
+    assert(out && temperature_summary(out,&stream,2,2));
+    assert(stream.count==2 && !temperature_summary(out,&stream,3,2));
+    assert(!note_temperature(&stream,4,80,129,921,923));
+    assert(!temperature_summary(out,&stream,2,2));
+    assert(fclose(out)==0);
     return 0;
 }
