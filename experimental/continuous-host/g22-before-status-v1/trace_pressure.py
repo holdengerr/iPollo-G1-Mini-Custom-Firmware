@@ -3,10 +3,15 @@ def reserve(m):
     from hashlib import sha256
     from pathlib import Path
     prior=Path(__file__).with_name("overlay.py")
-    assert sha256(prior.read_text().encode()).hexdigest()=="9ccad89fd1525919990bad08687a2c183840528493699303cc160eef276cdb47"
+    assert sha256(prior.read_text().encode()).hexdigest()=="25e972df36a14d3d558a39621e0515da18a9920e8c1d6139a214b8da5768c4fa"
     env={}
     exec(prior.read_text(),env)
     env["reserve"](m)
+    journal(m)
+
+
+def journal(m):
+    """Apply only the queue observation change to the control."""
     def edit(file,old,new):
         p=m/file
         s=p.read_text()

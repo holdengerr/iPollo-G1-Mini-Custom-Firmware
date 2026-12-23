@@ -51,3 +51,9 @@ The grant now validates sensor0 before releasing transmission to an older result
 | Guarded result-first grant | 27900 | 0f222f7829c80b90c6429aaaa42679ebfcf8a9ac692e1c22f10a548354ee9e49 |
 
 Both retain a 2560-byte session, 768-byte gap and 480-byte conditional stack bound. The clock remains unavailable. Hosted invalid-code injection stopped the second launch at both boundaries. The hosted sensor is a stub. No ADC latency, physical stop, proof gain or deployment is established. One initial queued result plus four arrivals during partial status still reaches the job deadline.
+
+## Matched pressure logging
+
+The journal now accepts the sensor-checked arbitration revision. For a comparison with identical logging, apply trace_pressure.journal to the control and trace_pressure.reserve to the experimental build. Start each with a separate clean staged source tree and the same ADC domain guard. Do not apply overlay.reserve as an additional step.
+
+The paired RV32I builds retained the same stack and session bounds. With logging the control was 28112 bytes (SHA-256 0bf99b75cd4d5a3324dd02165f740496ee8a63b33c3ad993a40983b1edb37446) and the result-first application was 28200 bytes (78b12eaf72e1c89047bc09c5559e9ea6b6c13dda84959d0d14ae6ca64cffc6cc). The clock remains unavailable. The separate hosted check held scheduling fixed and varied only journal packing. It retained the first-send evidence across 512 and 514 scripted callbacks. These checks do not establish physical timing or sustained throughput.
