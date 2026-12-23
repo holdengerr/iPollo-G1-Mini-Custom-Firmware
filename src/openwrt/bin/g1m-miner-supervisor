@@ -28,6 +28,22 @@ trap stop_child TERM INT HUP
 	exit 2
 }
 
+# Preserve first launch identity across automatic retries. A missing record
+# disqualifies handoff verification without disabling restart protection.
+first_reader() {
+	local pid row generation="" file=/var/run/g1m-first-reader
+	for pid in "$$" "$child"; do
+		read -r row < "/proc/$pid/stat" || return 1
+		case "$row" in "$pid ("*") "*) ;; *) return 1 ;; esac
+		set -- ${row##*) }
+		case "$1" in R|S|D) ;; *) return 1 ;; esac
+		case "${20}" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$pid" = "$$" ] || [ "$2" = "$$" ] || return 1
+		generation="$generation$pid:${20} "
+	done
+	printf '%s\n' "${generation% }" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"
+}
+
 delay=$MIN_DELAY
 restart_count=0
 
@@ -36,6 +52,9 @@ while [ "$stopping" -eq 0 ]; do
 	echo "miner-supervisor launch=$((restart_count + 1)) at=$(date -u +%FT%TZ)"
 	"$@" &
 	child=$!
+	if [ "$restart_count" -eq 0 ]; then
+		first_reader || echo "first reader identity unavailable" >&2
+	fi
 	wait "$child"
 	rc=$?
 	child=""

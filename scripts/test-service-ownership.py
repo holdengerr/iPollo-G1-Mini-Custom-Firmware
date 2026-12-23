@@ -165,3 +165,27 @@ case "$1" in
     pidfile.unlink()
     run("check", "2:1", code=1)
     print("zero delay, missing and replaced PID, changed birth, lock conflict and valid delay passed")
+
+# A replacement in the same supervisor must never overwrite first identity.
+with tempfile.TemporaryDirectory() as work:
+    supervisor = Path(__file__).resolve().parents[1] / "src/openwrt/bin/g1m-miner-supervisor"
+    fixture = Path(work) / "supervisor"
+    fixture.write_text(supervisor.read_text().replace("/var/run/g1m-first-reader", "first")
+                       .replace("/root/custom-miner-last-exit.json", "state")
+                       .replace("MIN_DELAY=5", "MIN_DELAY=0"))
+    proc = subprocess.Popen([*shell, str(fixture), "sh", "-c",
+                             "echo $$ >> children; exec sleep 0.3"], cwd=work)
+    try:
+        children = Path(work) / "children"
+        for _ in range(200):
+            if children.exists() and len(children.read_text().splitlines()) >= 2:
+                break
+            time.sleep(.01)
+        ids = children.read_text().splitlines()
+        assert len(ids) >= 2 and ids[0] != ids[1]
+        sup, first = (Path(work) / "first").read_text().split()
+        assert sup == f"{proc.pid}:{Path(f'/proc/{proc.pid}/stat').read_text().split()[21]}"
+        assert first.split(":")[0] == ids[0] and int(first.split(":")[1]) > 0
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
