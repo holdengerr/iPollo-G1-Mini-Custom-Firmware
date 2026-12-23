@@ -1672,7 +1672,35 @@ local function valid_stratum_job(j)
   return j and tostring(j.job_id or "") ~= "" and tostring(j.pre_pow or "") ~= ""
 end
 
+-- Process-local comparison only. Never use history for admission or ACKs.
+-- Classify each bad reply by the strongest match in the last 12 good ones.
+local function result_history()
+  local recent, next_slot = {}, 1
+  local counts = {body = 0, nonce_proof = 0, prefix_only = 0, unseen = 0}
+  stats.bad_result_vs_prior_good = counts
+  local bytes = unpack or table.unpack
+  return function(frame, good)
+    local body = string.char(bytes(frame, 1, 184))
+    if good then
+      recent[next_slot] = body
+      next_slot = next_slot % 12 + 1
+      return
+    end
+    local key = "unseen"
+    for _, prior in ipairs(recent) do
+      if prior == body then key = "body"; break end
+      if prior:sub(5, 180) == body:sub(5, 180) then
+        key = "nonce_proof"
+      elseif key == "unseen" and prior:sub(1, 32) == body:sub(1, 32) then
+        key = "prefix_only"
+      end
+    end
+    counts[key] = counts[key] + 1
+  end
+end
+
 local function main()
+  local observe_result = result_history()
   if cfg.url == "" or cfg.user == "" then error("missing pool config") end
   emit({event = "miner_start", duration = duration, dwell = dwell, pool = cfg.url})
   ddr_load_accounting()
@@ -3109,6 +3137,7 @@ local function main()
               serial:write(hex_to_bytes(ack_hex))
               serial:flush()
               stats.uart_result_acks = stats.uart_result_acks + 1
+              observe_result(frame, true)
               local candidate_full = hex_range(frame, 5, 12)
               local candidates = nonce_aliases(candidate_full)
               local result_lane_byte = frame[7] or 0
@@ -3553,6 +3582,7 @@ local function main()
               if recover_candidate then
                 stats.crc_resync_recovered_frames = stats.crc_resync_recovered_frames + 1
               end
+              observe_result(buf, false)
               for _ = 1, discard_amount do table.remove(buf, 1) end
               write_stats("running")
             elseif buf[3] == 0x01 then
