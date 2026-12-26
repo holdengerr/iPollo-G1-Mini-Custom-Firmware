@@ -73,8 +73,35 @@ static int publish(unsigned current,unsigned latched,long long attempted) {
     return 0;
 }
 
+/* Read only the owner's fixed-size, root-owned publication. No service
+ * startup, lock acquisition, helper execution, register or device access. */
+static int status(void) {
+    char data[512],path[64],exe[128];
+    struct stat st;
+    ssize_t n=read_one(AT_FDCWD,"/tmp/g1-cooling.json",data,sizeof data,0,&st);
+    uint64_t now=monotonic_ms();
+    unsigned pid=0;
+    unsigned long long stamp=0;
+    bool ok=n>2 && n==st.st_size && (st.st_mode&077)==0 && !memchr(data,0,n) &&
+        data[n-2]=='}' && data[n-1]=='\n' &&
+        sscanf(data,"{\"pid\":%u,\"uptime_s\":%llu,",&pid,&stamp)==2 &&
+        pid>1 && now && stamp<=now/1000 && now/1000-stamp<3;
+    if (ok) {
+        static const char owner[]="/usr/bin/g1-cooling";
+        snprintf(path,sizeof path,"/proc/%u/exe",pid);
+        ok=readlink(path,exe,sizeof exe)==(ssize_t)sizeof owner-1 &&
+           !memcmp(exe,owner,sizeof owner-1);
+    }
+    printf("{\"status\":\"mining inhibited\",\"controller_running\":false,"
+           "\"commissioning\":true,\"mining_allowed\":false,"
+           "\"rail_telemetry\":{\"ok\":false,\"error\":\"monitor inactive\"},"
+           "\"status_uptime_s\":%llu.%03llu,\"cooling\":%s}\n",
+           (unsigned long long)(now/1000),(unsigned long long)(now%1000),ok?data:"null");
+    return 0;
+}
+
 int main(int argc,char **argv) {
-    (void)argv;
+    if (argc==2 && !strcmp(argv[1],"--status")) return status();
     if (argc!=1 || geteuid()!=0) return 2;
     const char *path="/var/run/g1-cooling.lock";
     int lock=open(path,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);

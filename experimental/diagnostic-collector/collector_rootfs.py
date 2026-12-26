@@ -79,6 +79,8 @@ def build(destination, tmp):
     if cooling:
         import cooling_image
         extra |= cooling_image.stage(root, changes)
+        import commission_status
+        commission_status.stage(changes)
         added.update((cooling_image.OWNER, cooling_image.SERVICE))
     for path, data in changes.items():
         target = root/path
