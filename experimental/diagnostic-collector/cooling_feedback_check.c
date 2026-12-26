@@ -44,6 +44,22 @@ int main(void)
     uid_t uid=getuid();
     time_t t=time(NULL);
     assert(root>=0 && t>15);
+    assert(!mkdir("sys",0700) && !mkdir("sys/class",0700) && !mkdir("sys/class/gpio",0700));
+    assert(!mkdir("proc/42/fd",0700) && !mkdir("proc/42/fdinfo",0700));
+    const unsigned gpios[]={17,16,21,20};
+    const char ro[]="pos:\t1\nflags:\t0100000\n";
+    const char rw[]="pos:\t1\nflags:\t0100002\n";
+    for (unsigned i=0;i<4;i++) {
+        char path[64],file[80],fdpath[64];
+        snprintf(path,sizeof path,"sys/class/gpio/gpio%u",gpios[i]);
+        assert(!mkdir(path,0700));
+        snprintf(file,sizeof file,"%s/value",path);
+        put(file,"1",1);
+        snprintf(fdpath,sizeof fdpath,"proc/42/fd/%u",i+4);
+        assert(!link(file,fdpath));
+        snprintf(fdpath,sizeof fdpath,"proc/42/fdinfo/%u",i+4);
+        put(fdpath,ro,sizeof ro-1);
+    }
     publish(t-3,4500);
     assert(sample(root,uid,&s) && !s.floor && s.pid==42 && s.birth==99);
     assert(sample(root,uid,&s) && !s.floor);
@@ -51,6 +67,17 @@ int main(void)
     assert(sample(root,uid,&s) && !s.floor);
     publish(t-1,4500);
     assert(sample(root,uid,&s) && s.floor && s.rpm[3]==4500);
+    assert(s.bound && s.inputs[0]==4 && s.inputs[3]==7);
+    put("proc/42/fdinfo/5",rw,sizeof rw-1);
+    assert(!sample(root,uid,&s));
+    put("proc/42/fdinfo/5",ro,sizeof ro-1);
+    assert(!link("proc/42/fd/4","proc/42/fd/8"));
+    assert(!sample(root,uid,&s));
+    assert(!unlink("proc/42/fd/8") && !unlink("proc/42/fd/5"));
+    assert(!sample(root,uid,&s));
+    assert(!link("sys/class/gpio/gpio16/value","proc/42/fd/5"));
+    assert(sample(root,uid,&s));
+    puts("Four input routes, writable descriptor, duplicate and missing checks passed");
     put("var/run/g1-tach.pid","43\n",3);
     assert(!sample(root,uid,&s));
     put("var/run/g1-tach.pid","42\n",3);

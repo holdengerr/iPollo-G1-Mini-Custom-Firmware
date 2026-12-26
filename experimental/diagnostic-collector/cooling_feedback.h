@@ -10,7 +10,8 @@ struct g1_tach {
     uint32_t pid;
     /* Private state. One serialized owner. */
     uint64_t previous, latest, floor, checked, epoch, dev, ino;
-    uint32_t rpm[4];
+    uint32_t rpm[4],inputs[4];
+    bool bound;
     bool failed;
 };
 
@@ -140,6 +141,81 @@ static bool record(struct g1_tach *s,const char *p,const struct stat *st,
     return !s->floor || end-s->floor<MAX_AGE;
 }
 
+/* Match metadata only. No value file is opened by the observer.
+ * The pinned helper retains its four sequentially opened inputs. */
+#include <dirent.h>
+#include <errno.h>
+#include <stdlib.h>
+static bool input_flags(int proc,uid_t uid,unsigned fd) {
+    char path[40],buf[512];
+    struct stat st;
+    snprintf(path,sizeof path,"fdinfo/%u",fd);
+    ssize_t n=read_one(proc,path,buf,sizeof buf,uid,&st);
+    if (n<1 || memchr(buf,0,n)) return false;
+    char *p=strstr(buf,"\nflags:");
+    if (!p) return false;
+    p+=7;
+    while (*p==' ' || *p=='\t') p++;
+    if (*p<'0' || *p>'7') return false;
+    char *end;
+    errno=0;
+    unsigned long flags=strtoul(p,&end,8);
+    return !errno && *end=='\n' && !(flags&(O_ACCMODE|O_PATH));
+}
+static bool tach_inputs(int root,int proc,uid_t uid,struct g1_tach *s) {
+    static const unsigned gpio[]={17,16,21,20};
+    struct stat expected[4];
+    char path[64];
+    for (unsigned i=0;i<4;i++) {
+        snprintf(path,sizeof path,"sys/class/gpio/gpio%u/value",gpio[i]);
+        if (fstatat(root,path,&expected[i],AT_SYMLINK_NOFOLLOW) ||
+            !S_ISREG(expected[i].st_mode) || expected[i].st_uid!=uid) return false;
+        for (unsigned j=0;j<i;j++)
+            if (expected[j].st_dev==expected[i].st_dev &&
+                expected[j].st_ino==expected[i].st_ino) return false;
+    }
+    int fd=openat(proc,"fd",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) return false;
+    DIR *dir=fdopendir(fd);
+    if (!dir) { close(fd); return false; }
+    unsigned count=0,mask=0,found[4]={0};
+    bool ok=true;
+    while (ok) {
+        errno=0;
+        struct dirent *entry=readdir(dir);
+        if (!entry) { ok=!errno; break; }
+        const char *name=entry->d_name;
+        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
+        uint64_t id;
+        const char *pos=name;
+        if (++count>64 || !number(&pos,&id,0) || id>INT32_MAX) { ok=false; break; }
+        struct stat actual;
+        if (fstatat(fd,name,&actual,0)) {
+            /* The helper briefly opens a temporary publication file. */
+            if (errno==ENOENT) continue;
+            ok=false;
+            break;
+        }
+        for (unsigned i=0;i<4;i++) {
+            if (actual.st_dev!=expected[i].st_dev || actual.st_ino!=expected[i].st_ino) continue;
+            if ((mask&(1u<<i)) || !input_flags(proc,uid,(unsigned)id)) { ok=false; break; }
+            mask|=1u<<i;
+            found[i]=(unsigned)id;
+        }
+    }
+    if (closedir(dir) || !ok || mask!=15) return false;
+    for (unsigned i=0;i<4;i++) {
+        if ((i && found[i]<=found[i-1]) || (s->bound && found[i]!=s->inputs[i])) return false;
+        snprintf(path,sizeof path,"fd/%u",found[i]);
+        struct stat last;
+        if (fstatat(proc,path,&last,0) || last.st_dev!=expected[i].st_dev ||
+            last.st_ino!=expected[i].st_ino) return false;
+    }
+    memcpy(s->inputs,found,sizeof found);
+    s->bound=true;
+    return true;
+}
+
 static bool acquire(struct g1_tach *s,int root,uid_t uid)
 {
     if (!s->boot || !s->pid || !s->birth) return false;
@@ -149,7 +225,7 @@ static bool acquire(struct g1_tach *s,int root,uid_t uid)
     int proc=openat(root,path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if (proc<0) return false;
     struct stat st;
-    bool ok=identity(proc,uid,s);
+    bool ok=identity(proc,uid,s) && tach_inputs(root,proc,uid,s);
     ssize_t n=ok?read_one(root,"tmp/custom-fan-rpm.txt",buf,sizeof buf,uid,&st):-1;
     ok=n>0 && st.st_size==n && !memchr(buf,0,n) && identity(proc,uid,s);
     if (close(proc) || !ok) return false;
@@ -178,7 +254,7 @@ static bool sample(int root,uid_t uid,struct g1_tach *s) {
         snprintf(path,sizeof path,"proc/%u",s->pid);
         int proc=openat(root,path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
         if (proc<0) return false;
-        bool ok=identity(proc,uid,s);
+        bool ok=identity(proc,uid,s) && tach_inputs(root,proc,uid,s);
         if (close(proc) || !ok) return false;
     }
     return acquire(s,root,uid);
