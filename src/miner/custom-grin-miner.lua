@@ -1574,6 +1574,8 @@ local function write_stats(status)
   if stats.last_accept_epoch then stats.seconds_since_last_accept = now - stats.last_accept_epoch end
   if stats.last_stratum_byte_epoch then stats.seconds_since_stratum_byte = now - stats.last_stratum_byte_epoch end
   if stats.last_valid_job_epoch then stats.seconds_since_valid_job = now - stats.last_valid_job_epoch end
+  stats.fan_input_uptime_s = last_valid_fan_temp_epoch or -1
+  stats.fan_input_limit_s = FAN_TEMP_FAILSAFE_SECONDS
   update_fault_state(stats.status, now)
   local tmp = stats_path .. ".tmp"
   local f = io.open(tmp, "w")
