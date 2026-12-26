@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/socket.h>
+#include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -95,13 +97,54 @@ static void counters(int fd,const char *phase) {
         (unsigned)c.frame,(unsigned)c.parity,(unsigned)c.brk);
 }
 
+static pid_t owner;
+static int64_t expires;
+static bool arm(const char *boot,const char *window) {
+    struct ucred peer;
+    socklen_t n=sizeof peer;
+    int type;
+    socklen_t size=sizeof type;
+    struct stat log;
+    int64_t now=ms();
+    if (now<0 || strlen(boot)!=36 || strlen(window)>6 ||
+        strspn(window,"0123456789")!=strlen(window) ||
+        getsockopt(3,SOL_SOCKET,SO_TYPE,&type,&size) || type!=SOCK_SEQPACKET ||
+        getsockopt(3,SOL_SOCKET,SO_PEERCRED,&peer,&n) || n!=sizeof peer ||
+        peer.pid<=1 || peer.pid!=getppid() || peer.uid!=geteuid() ||
+        fstat(2,&log) || !S_ISREG(log.st_mode)) return false;
+    long limit=strtol(window,NULL,10);
+    if (limit<1000 || limit>120000) return false;
+    int fd=open("/proc/sys/kernel/random/boot_id",O_RDONLY|O_CLOEXEC);
+    if (fd<0) return false;
+    char b[38];
+    ssize_t got=read(fd,b,sizeof b);
+    if (close(fd) || got!=37 || b[36]!='\n' || memcmp(b,boot,36)) return false;
+    expires=now+limit;
+    owner=peer.pid;
+    return true;
+}
+static bool live(void) {
+    int64_t now=ms();
+    return !done && now>=0 && now<expires && getppid()==owner;
+}
 static int collect(int fd,int dir) {
     struct stat previous={0};
     int64_t last=ms();
     if (last<0) return 1;
     int64_t next=last+PERIOD;
     bool dirty=false, first=true;
+    if (owner && (!live() || send(3,"R",1,MSG_NOSIGNAL|MSG_DONTWAIT)!=1)) return 4;
     while (!done) {
+        if (owner) {
+            char c;
+            if (!live()) return 4;
+            ssize_t count=recv(3,&c,1,MSG_DONTWAIT|MSG_TRUNC);
+            if (count==1 && c=='S') {
+                struct pollfd uart={fd,POLLIN,0};
+                return poll(&uart,1,0)<0 || (uart.revents & ~POLLIN) ? 4 : 0;
+            }
+            if (count>=0 || (errno!=EAGAIN && errno!=EWOULDBLOCK)) return 4;
+        }
         int64_t now=ms();
         if (now<last) return 1;
         last=now;
@@ -117,11 +160,12 @@ static int collect(int fd,int dir) {
         }
         int wait=dirty?(int)(next-now):PERIOD;
         if (wait>100) wait=100;
-        struct pollfd p={fd,POLLIN,0};
-        int r=poll(&p,1,wait);
+        struct pollfd p[2]={{fd,POLLIN,0},{3,POLLIN,0}};
+        int r=poll(p,owner?2:1,wait);
         if (r<0 && errno==EINTR) continue;
-        if (!r) continue;
-        if (r<0 || p.revents!=POLLIN) return 1;
+        if (r>0 && (p[0].revents & ~POLLIN)) return 1;
+        if (!r || (r>0 && owner && p[1].revents)) continue;
+        if (r<0 || p[0].revents!=POLLIN) return 1;
         unsigned char b[8192];
         ssize_t n=read(fd,b,sizeof b);
         if (n<0 && (errno==EAGAIN || errno==EINTR)) continue;
@@ -131,17 +175,20 @@ static int collect(int fd,int dir) {
         dirty=true;
     }
     /* No final mtime refresh. Unpublished suffix remains diagnostic-only. */
-    return 0;
+    return owner?4:0;
 }
 
 int main(int argc,char **argv) {
-    if (argc!=4 || strcmp(argv[1],device) || strcmp(argv[2],"/tmp/ttyS2-debug-raw.bin") ||
-        strcmp(argv[3],"3000000") || getuid()!=0 || geteuid()!=0) return 2;
+    bool rolling=argc==5 && !strcmp(argv[4],"rolling");
+    if (getuid()!=0 || geteuid()!=0 || (!rolling &&
+        (argc!=4 || strcmp(argv[1],device) || strcmp(argv[3],"3000000"))) ||
+        strcmp(argv[rolling?1:2],"/tmp/ttyS2-debug-raw.bin") ||
+        (rolling && !arm(argv[2],argv[3]))) return 2;
     struct sigaction sa={.sa_handler=stop};
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGTERM,&sa,NULL) || sigaction(SIGINT,&sa,NULL) || sigaction(SIGHUP,&sa,NULL)) return 1;
     int dir=open(directory,O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW|O_RDONLY);
-    if (dir<0 || !vacant(dir)) return 1;
+    if (dir<0 || !vacant(dir) || (owner && !live())) return 1;
     int fd=open(device,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY);
     struct stat st;
     if (fd<0 || fstat(fd,&st) || !S_ISCHR(st.st_mode) ||
@@ -174,5 +221,7 @@ int main(int argc,char **argv) {
         cfgetospeed(&t)!=cfgetospeed(&old) || memcmp(t.c_cc,old.c_cc,NCCS)) rc=1;
     if (close(fd)) rc=1;
     if (close(dir)) rc=1;
+    if (fflush(stderr) || ferror(stderr)) rc=1;
+    if (owner && !rc && (!live() || send(3,"C",1,MSG_NOSIGNAL|MSG_DONTWAIT)!=1)) return 4;
     return rc;
 }

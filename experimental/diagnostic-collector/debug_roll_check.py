@@ -22,7 +22,7 @@ def wait(test, child):
         time.sleep(.01)
 
 
-def trial(tmp, master, slave):
+def trial(tmp, master, slave, mode=None):
     output = tmp/"ttyS2-debug-raw.bin"
     source = (HERE/"debug_roll.c").read_text()
     dev = os.fstat(slave).st_rdev
@@ -37,6 +37,15 @@ def trial(tmp, master, slave):
     sp.run(["cc",*FLAGS,"-x","c","-","-o",exe],input=source.encode(),check=True)
     command = [exe,os.ttyname(slave),"/tmp/ttyS2-debug-raw.bin","3000000"]
     original = termios.tcgetattr(slave)
+    if mode is not None:
+        host=tmp/"controller"
+        sp.run(["cc","-std=gnu11",*FLAGS[1:],HERE/"debug_child.c",
+                HERE/"debug_child_check.c","-o",host],check=True)
+        with tempfile.TemporaryFile() as log:
+            sp.run([host,exe,"rolling",Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                    str(master),str(mode)],pass_fds=(master,),stderr=log,timeout=5,check=True)
+        assert termios.tcgetattr(slave)==original
+        return
     os.set_blocking(master,False)
     output.write_bytes(b"preserve")
     assert sp.run(command).returncode==1 and output.read_bytes()==b"preserve"
@@ -86,6 +95,14 @@ if __name__=="__main__":
         binary=tmp/"collector.arm"
         sp.run([ARM,*FLAGS,"-static","-s",HERE/"debug_roll.c","-o",binary],check=True)
         assert sp.run(["qemu-arm",binary]).returncode==2
+        for mode in (0,1,2):
+            with tempfile.TemporaryDirectory(dir=tmp) as work:
+                master,slave=pty.openpty()
+                try:
+                    trial(Path(work),master,slave,mode)
+                finally:
+                    os.close(master)
+                    os.close(slave)
         master,slave=pty.openpty()
         try:
             trial(tmp,master,slave)
