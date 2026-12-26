@@ -12,6 +12,7 @@ USE_PROCD=1
 start_service() {
     procd_open_instance "onboard"
     procd_set_param command /usr/bin/custom-fantach /tmp/custom-fan-rpm.txt
+    procd_set_param pidfile /var/run/g1-tach.pid
     procd_set_param respawn 3600 2 5
     procd_close_instance
 }

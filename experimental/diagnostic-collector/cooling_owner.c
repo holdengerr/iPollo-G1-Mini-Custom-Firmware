@@ -1,6 +1,9 @@
 /* Offline commissioning image. One fixed protective request, no mining grant.
  * Scalar arguments follow custom-pwmctl. A zero error mask is not feedback. */
 #define _GNU_SOURCE
+#ifndef OFFLINE_PWM_TEST
+#define _FILE_OFFSET_BITS 64
+#endif
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,15 +47,20 @@ int main(void) {
     return mask!=0;
 }
 #else
+#include "cooling_feedback.h"
+static struct g1_tach tach;
+static int state;
 static int publish(unsigned current,unsigned latched,long long attempted) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return -1;
-    char data[320];
+    char data[512];
     int len=snprintf(data,sizeof data,
         "{\"pid\":%ld,\"uptime_s\":%lld,\"attempt_s\":%lld,\"request_pct\":100,"
-        "\"failure\":[%u,%u,%u,%u],\"latched_mask\":%u,\"mining_allowed\":false}\n",
+        "\"failure\":[%u,%u,%u,%u],\"latched_mask\":%u,\"tach_state\":%d,\"tach_pid\":%u,\"birth\":%llu,\"floor_ms\":%llu,\"display_rpm\":[%u,%u,%u,%u],\"mining_allowed\":false}\n",
         (long)getpid(),(long long)t.tv_sec,attempted,current&255,(current>>8)&255,
-        (current>>16)&255,current>>24,latched);
+        (current>>16)&255,current>>24,latched,state,tach.pid,
+        (unsigned long long)tach.birth,(unsigned long long)tach.floor,
+        tach.rpm[0],tach.rpm[1],tach.rpm[2],tach.rpm[3]);
     if (len<1 || (size_t)len>=sizeof data) return -1;
     char tmp[]="/tmp/g1-cooling.XXXXXX";
     int fd=mkostemp(tmp,O_CLOEXEC);
@@ -68,11 +76,27 @@ static int publish(unsigned current,unsigned latched,long long attempted) {
 int main(int argc,char **argv) {
     (void)argv;
     if (argc!=1 || geteuid()!=0) return 2;
-    int lock=open("/var/run/g1-cooling.lock",O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+    const char *path="/var/run/g1-cooling.lock";
+    int lock=open(path,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    bool fresh=lock>=0;
+    if (!fresh && errno==EEXIST) lock=open(path,O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+
     struct stat st;
     if (lock<0 || fstat(lock,&st) || !S_ISREG(st.st_mode) || st.st_uid ||
-        st.st_nlink!=1 || flock(lock,LOCK_EX|LOCK_NB)) return 1;
-    unsigned latched=0,current=0,until=0;
+        (st.st_mode&077) || st.st_nlink!=1 || flock(lock,LOCK_EX|LOCK_NB)) return 1;
+    unsigned latched=history(lock,fresh),current=0,until=0;
+    unsigned saved=~latched;
+    int root=open("/",O_DIRECTORY|O_CLOEXEC|O_RDONLY);
+    uint64_t start=monotonic_ms();
+    char uuid[40];
+    int boot=open("/proc/sys/kernel/random/boot_id",O_RDONLY|O_CLOEXEC);
+    if (boot>=0) {
+        if (read(boot,uuid,sizeof uuid)==37 && uuid[36]=='\n') {
+            tach.boot=1469598103934665603ULL;
+            for (int i=0;i<36;i++) tach.boot=(tach.boot^(unsigned char)uuid[i])*1099511628211ULL;
+        }
+        close(boot);
+    }
     long long attempted=-1;
     for (;;) {
         if (!until) {
@@ -80,10 +104,32 @@ int main(int argc,char **argv) {
             attempted=clock_gettime(CLOCK_MONOTONIC,&t)?-1:(long long)t.tv_sec;
             current=apply();
             latched|=current;
-            until=current?2:120;
+            until=current?8:480;
         }
-        if (publish(current,latched,attempted)) latched|=0x80000000u;
-        struct timespec delay={1,0};
+        uint64_t now=monotonic_ms();
+        if (state!=GT_STOP) {
+            bool priming=state==GT_PRIMING;
+            bool late=!start || now<start || (priming && now-start>=12000);
+            bool valid=!late && tach.boot && root>=0 && sample(root,0,&tach);
+            if (valid && priming && tach.checked-start>=12000) late=true;
+            if (late || !valid) {
+                if (!priming || late || !tach.boot || root<0) {
+                    state=GT_STOP;
+                    latched|=TACH_LOSS;
+                    until=1;
+                }
+                uint64_t boot_tag=tach.boot;
+                tach=(struct g1_tach){.boot=boot_tag};
+            } else if (tach.floor) {
+                state=GT_READY;
+            }
+        }
+        if (publish(current,latched,attempted)) latched|=HISTORY_ERROR;
+        if (saved!=latched) {
+            if (save_history(lock,latched)) saved=latched;
+            else latched|=HISTORY_ERROR;
+        }
+        struct timespec delay={0,250000000};
         while (nanosleep(&delay,&delay) && errno==EINTR) {}
         until--;
     }

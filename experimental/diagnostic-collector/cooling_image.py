@@ -50,6 +50,9 @@ def stage(root, changes):
                     raise ValueError("channel failure propagation")
         if not sp.check_output([test], env={}).endswith(b"mask=00000000\n"):
             raise ValueError("nominal PWM mask")
+        feedback = Path(tmp)/"feedback"
+        sp.run([compiler, *flags, "-static", HERE/"cooling_feedback_check.c", "-o", feedback], check=True)
+        sp.run(["qemu-arm", feedback], cwd=tmp, check=True, timeout=10)
         sp.run([compiler, *flags, "-static", "-s", src, "-o", arm], check=True)
         changes[OWNER] = arm.read_bytes()
     changes[SERVICE] = BOOT
