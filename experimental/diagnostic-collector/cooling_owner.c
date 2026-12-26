@@ -50,6 +50,7 @@ int main(void) {
 #include "cooling_feedback.h"
 static struct g1_tach tach;
 static int state;
+static uint64_t owner_birth;
 static int publish(unsigned current,unsigned latched,uint64_t begin,uint64_t end) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return -1;
@@ -57,10 +58,10 @@ static int publish(unsigned current,unsigned latched,uint64_t begin,uint64_t end
     bool post=state==GT_READY && after_request(&tach,current,begin,end,now);
     char data[512];
     int len=snprintf(data,sizeof data,
-        "{\"pid\":%ld,\"uptime_s\":%lld,\"attempt_s\":%lld,\"request_pct\":100,"
+        "{\"pid\":%ld,\"owner_birth\":%llu,\"uptime_s\":%lld,\"attempt_s\":%lld,\"request_pct\":100,"
         "\"begin_ms\":%llu,\"end_ms\":%llu,\"post_request\":%s,"
         "\"failure\":[%u,%u,%u,%u],\"latched_mask\":%u,\"tach_state\":%d,\"tach_pid\":%u,\"birth\":%llu,\"floor_ms\":%llu,\"display_rpm\":[%u,%u,%u,%u],\"mining_allowed\":false}\n",
-        (long)getpid(),(long long)t.tv_sec,begin?(long long)(begin/1000):-1LL,
+        (long)getpid(),(unsigned long long)owner_birth,(long long)t.tv_sec,begin?(long long)(begin/1000):-1LL,
         (unsigned long long)begin,(unsigned long long)end,post?"true":"false",current&255,(current>>8)&255,
         (current>>16)&255,current>>24,latched,state,tach.pid,
         (unsigned long long)tach.birth,(unsigned long long)tach.floor,
@@ -80,21 +81,21 @@ static int publish(unsigned current,unsigned latched,uint64_t begin,uint64_t end
 /* Read only the owner's fixed-size, root-owned publication. No service
  * startup, lock acquisition, helper execution, register or device access. */
 static int status(void) {
-    char data[512],path[64],exe[128];
+    char data[512];
     struct stat st;
     ssize_t n=read_one(AT_FDCWD,"/tmp/g1-cooling.json",data,sizeof data,0,&st);
     uint64_t now=monotonic_ms();
     unsigned pid=0;
-    unsigned long long stamp=0;
+    unsigned long long stamp=0,birth=0;
     bool ok=n>2 && n==st.st_size && (st.st_mode&077)==0 && !memchr(data,0,n) &&
         data[n-2]=='}' && data[n-1]=='\n' &&
-        sscanf(data,"{\"pid\":%u,\"uptime_s\":%llu,",&pid,&stamp)==2 &&
+        sscanf(data,"{\"pid\":%u,\"owner_birth\":%llu,\"uptime_s\":%llu,",&pid,&birth,&stamp)==3 && birth &&
         pid>1 && now && stamp<=now/1000 && now/1000-stamp<3;
     if (ok) {
-        static const char owner[]="/usr/bin/g1-cooling";
-        snprintf(path,sizeof path,"/proc/%u/exe",pid);
-        ok=readlink(path,exe,sizeof exe)==(ssize_t)sizeof owner-1 &&
-           !memcmp(exe,owner,sizeof owner-1);
+        uint64_t expected=birth;
+        int root=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        ok=root>=0 && cooling_generation(root,0,pid,&expected);
+        if (root>=0 && close(root)) ok=false;
     }
     printf("{\"status\":\"mining inhibited\",\"controller_running\":false,"
            "\"commissioning\":true,\"mining_allowed\":false,"
@@ -118,6 +119,10 @@ int main(int argc,char **argv) {
     unsigned latched=history(lock,fresh),current=0;
     unsigned saved=~latched;
     int root=open("/",O_DIRECTORY|O_CLOEXEC|O_RDONLY);
+    if (root<0 || !cooling_generation(root,0,(uint32_t)getpid(),&owner_birth)) {
+        owner_birth=0;
+        latched|=HISTORY_ERROR;
+    }
     uint64_t start=monotonic_ms();
     char uuid[40];
     int boot=open("/proc/sys/kernel/random/boot_id",O_RDONLY|O_CLOEXEC);

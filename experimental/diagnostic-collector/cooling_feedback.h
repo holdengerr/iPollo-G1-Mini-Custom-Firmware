@@ -66,21 +66,21 @@ static ssize_t read_one(int dir,const char *name,char *buf,size_t cap,uid_t uid,
     return n;
 }
 
-static bool identity(int proc,uid_t uid,struct g1_tach *s)
+static bool generation(int proc,uid_t uid,uint32_t expected,uint64_t *start,
+                       const char *path,const char *args,size_t size,const char *role)
 {
     char buf[1024];
     struct stat st;
-    if (readlinkat(proc,"exe",buf,sizeof buf)!=(ssize_t)sizeof exe-1 ||
-        memcmp(buf,exe,sizeof exe-1) ||
-        read_one(proc,"cmdline",buf,sizeof buf,uid,&st)!=(ssize_t)sizeof argv_bytes ||
-        memcmp(buf,argv_bytes,sizeof argv_bytes)) return false;
+    if (readlinkat(proc,"exe",buf,sizeof buf)!=(ssize_t)strlen(path) ||
+        memcmp(buf,path,strlen(path)) ||
+        read_one(proc,"cmdline",buf,sizeof buf,uid,&st)!=(ssize_t)size ||
+        memcmp(buf,args,size)) return false;
     ssize_t n=read_one(proc,"stat",buf,sizeof buf,uid,&st);
     if (n<1 || memchr(buf,0,n)) return false;
     const char *p=buf;
     uint64_t pid,birth;
-    static const char role[]="(custom-fantach) ";
-    if (!number(&p,&pid,' ') || pid!=s->pid || strncmp(p,role,sizeof role-1)) return false;
-    p+=sizeof role-1;
+    if (!number(&p,&pid,' ') || pid!=expected || strncmp(p,role,strlen(role))) return false;
+    p+=strlen(role);
     if (!*p || !strchr("RSD",*p) || strncmp(p+1," 1 ",3)) return false;
     p+=4;
     for (int field=5;field<22;field++) {
@@ -88,9 +88,24 @@ static bool identity(int proc,uid_t uid,struct g1_tach *s)
         if (!p) return false;
         ++p;
     }
-    if (!number(&p,&birth,' ') || !birth || (s->birth && birth!=s->birth)) return false;
-    s->birth=birth;
+    if (!number(&p,&birth,' ') || !birth || (*start && birth!=*start)) return false;
+    *start=birth;
     return true;
+}
+
+static bool identity(int proc,uid_t uid,struct g1_tach *s) {
+    return generation(proc,uid,s->pid,&s->birth,exe,argv_bytes,sizeof argv_bytes,
+                      "(custom-fantach) ");
+}
+
+static bool cooling_generation(int root,uid_t uid,uint32_t pid,uint64_t *start) {
+    static const char owner[]="/usr/bin/g1-cooling";
+    char path[48];
+    snprintf(path,sizeof path,"proc/%u",pid);
+    int proc=openat(root,path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (proc<0) return false;
+    bool valid=generation(proc,uid,pid,start,owner,owner,sizeof owner,"(g1-cooling) ");
+    return !close(proc) && valid;
 }
 
 static bool record(struct g1_tach *s,const char *p,const struct stat *st,
