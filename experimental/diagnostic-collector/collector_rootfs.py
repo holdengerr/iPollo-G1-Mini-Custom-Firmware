@@ -1,10 +1,12 @@
 """Offline only. Create a new non-release SquashFS. Never flash this output.
 
-Usage: python3 collector_rootfs.py [--separate-tach] NEW_FILE BETA1_SQUASHFS EF91483_SRC ARM_COLLECTOR
+Usage: python3 collector_rootfs.py [--separate-tach|--cooling-only] NEW_FILE BETA1_SQUASHFS EF91483_SRC ARM_COLLECTOR
 Use the src directory from ef91483319ae11123f94f4942ff22b46f3bd18bb and
 the ARM binary from debug_roll_check.py. Requires Linux squashfs-tools,
 qemu-arm and the three tests in the adjacent scripts directory. The beta
-init still launches its Lua service. The diagnostic collector is dormant.
+init launches Lua except in --cooling-only mode, which requires ARM_CC,
+inhibits miner init and replaces custom-pwmctl. No physical boot qualification.
+That mode only requests maximum duty. No feedback or thermal admission. The diagnostic collector is dormant.
 Timestamps are normalized and inherited internal release labels remain.
 """
 import os
@@ -73,14 +75,19 @@ def build(destination, tmp):
     if separate_tach:
         import tach_service
         extra = tach_service.stage(root, changes)
+    added = {overlay.ROLL}
+    if cooling:
+        import cooling_image
+        extra |= cooling_image.stage(root, changes)
+        added.update((cooling_image.OWNER, cooling_image.SERVICE))
     for path, data in changes.items():
         target = root/path
         require(target.resolve() == target, path)
-        if path == overlay.ROLL:
+        if path in added:
             require(path not in before, path)
         else:
             require(stat.S_ISREG(before[path][0]) and before[path][1] == 1, path)
-        with target.open("xb" if path == overlay.ROLL else "wb") as stream:
+        with target.open("xb" if path in added else "wb") as stream:
             stream.write(data)
         target.chmod(UPDATES[path][1] if path in UPDATES else 0o755)
     expected = inventory(root)
@@ -114,7 +121,8 @@ def build(destination, tmp):
 
 
 if __name__ == "__main__":
-    separate_tach = sys.argv[1:2] == ["--separate-tach"]
+    cooling = sys.argv[1:2] == ["--cooling-only"]
+    separate_tach = cooling or sys.argv[1:2] == ["--separate-tach"]
     if separate_tach:
         del sys.argv[1]
     if len(sys.argv) == 5:
