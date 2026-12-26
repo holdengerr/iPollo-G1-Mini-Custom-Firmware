@@ -14,19 +14,30 @@
 #include <time.h>
 #include <errno.h>
 
+#ifndef OFFLINE_PWM_TEST
+#include "pwm_identity.h"
+#endif
 enum { OPEN_FAIL=1, PERIOD_FAIL=2, DUTY_FAIL=4, ENABLE_FAIL=8, CLOSE_FAIL=16 };
 static unsigned apply(void) {
     unsigned mask=0;
     for (int i=0;i<4;i++) {
         char path[]="/dev/pwm1";
         path[8]+=(char)i;
+#ifndef OFFLINE_PWM_TEST
+        struct stat before;
+        if (!route(path,(unsigned)i,&before)) {
+            mask|=OPEN_FAIL<<(i*8);
+            continue;
+        }
+#endif
         int fd=open(path,O_RDWR|O_CLOEXEC|O_NOFOLLOW);
         unsigned bad=0;
         if (fd<0) bad=OPEN_FAIL;
         else {
 #ifndef OFFLINE_PWM_TEST
             struct stat st;
-            if (fstat(fd,&st) || !S_ISCHR(st.st_mode) || st.st_uid!=0) bad=OPEN_FAIL;
+            if (fstat(fd,&st) || !same_node(&before,&st) ||
+                !channel(&st,major(before.st_rdev),(unsigned)i)) bad=OPEN_FAIL;
             else
 #endif
             /* Never enable a channel after an incomplete configuration. */

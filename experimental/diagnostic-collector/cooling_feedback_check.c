@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include "cooling_feedback.h"
+#include "pwm_identity.h"
 #include <assert.h>
 
 static void put(const char *name,const void *p,size_t n)
@@ -19,6 +20,18 @@ static void publish(time_t t,int first)
 
 int main(void)
 {
+    char list[]="Character devices:\n  1 mem\n245 pwm\n\nBlock devices:\n246 pwm\n";
+    FILE *devices=fmemopen(list,sizeof list-1,"r");
+    assert(devices && pwm_major(devices)==245 && !fclose(devices));
+    struct stat node={.st_mode=S_IFCHR|0600,.st_rdev=makedev(245,1),.st_ino=10};
+    assert(channel(&node,245,1) && !channel(&node,246,1) && !channel(&node,245,2));
+    struct stat changed_node=node;
+    changed_node.st_ino++;
+    assert(!same_node(&node,&changed_node));
+    node.st_mode=S_IFLNK|0600;
+    assert(!channel(&node,245,1));
+    assert(!route("/nonexistent-g1-fixture",0,&node));
+    puts("Dynamic PWM registration, wrong minor and replacement checks passed");
     struct g1_tach s={.boot=7};
     assert(!mkdir("var",0700) && !mkdir("var/run",0700));
     put("var/run/g1-tach.pid","42\n",3);
