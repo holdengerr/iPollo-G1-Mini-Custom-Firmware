@@ -343,6 +343,11 @@ stats = {
   fan_decision_reason = "none",
   fan_decision_percent = 0,
   fan_decision_uptime_s = -1,
+  fan_peak_gap_s = -1,
+  fan_peak_gap_end_decision = 0,
+  fan_unclocked_decisions = 0,
+  fan_apply_attempt_decision = 0,
+  fan_apply_success_decision = 0,
   fan_apply_attempts = 0,
   fan_apply_successes = 0,
   fan_apply_success_uptime_s = -1,
@@ -945,14 +950,30 @@ local function command_fan(fan_percent, now, reason, temp)
   stats.fan_decision_temp_c = temp or -999
   stats.fan_decision_reason = reason
   stats.fan_decision_percent = fan_percent
+  -- Ordinary turns use pre-poll uptime. This gap describes recorded decision
+  -- stamps only, never actual command latency or physical fan response.
+  -- Retain the largest observed interval across stats publications. A missing
+  -- clock breaks the series. Never count a gap to startup or across an outage.
+  local previous = stats.fan_decision_uptime_s
+  if not now then
+    stats.fan_unclocked_decisions = (stats.fan_unclocked_decisions or 0) + 1
+  elseif previous and previous >= 0 and now >= previous then
+    local gap = now - previous
+    if gap > (stats.fan_peak_gap_s or -1) then
+      stats.fan_peak_gap_s = gap
+      stats.fan_peak_gap_end_decision = stats.fan_decisions
+    end
+  end
   stats.fan_decision_uptime_s = now or -1
   local ok = true
   if not now or fan_percent ~= last_fan_pwm_percent or not last_fan_pwm_apply_epoch or
       now - last_fan_pwm_apply_epoch >= FAN_PWM_REAPPLY_SECONDS then
     stats.fan_apply_attempts = (stats.fan_apply_attempts or 0) + 1
+    stats.fan_apply_attempt_decision = stats.fan_decisions
     ok, duty = apply_fan_pwm(fan_percent)
     if ok then
       stats.fan_apply_successes = (stats.fan_apply_successes or 0) + 1
+      stats.fan_apply_success_decision = stats.fan_decisions
       stats.fan_apply_success_uptime_s = now or -1
       last_fan_pwm_percent = fan_percent
       last_fan_pwm_apply_epoch = now

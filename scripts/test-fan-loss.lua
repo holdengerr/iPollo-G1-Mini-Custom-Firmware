@@ -96,10 +96,12 @@ end
 t.step(71)
 assert(polled and t.led and t.stats.fan_decision_reason=="sensor_timeout")
 assert(t.stats.fan_decisions==3)
+assert(t.stats.fan_peak_gap_s==47 and t.stats.fan_peak_gap_end_decision==3)
 t.before_poll=nil
 t.step(72,550)
 assert(#t.writes==2 and t.stats.fan_decision_percent==100)
 t.step(91,550)
+assert(t.stats.fan_peak_gap_s==47 and t.stats.fan_peak_gap_end_decision==3)
 assert(t.writes[3]==50 and not t.led)
 
 -- Failed maximum request followed by a new sysfs sample. Keep failure
@@ -153,12 +155,14 @@ t.fail=true
 t.step(6,710)
 assert(t.stats.fan_decision_reason=="hot_status" and t.stats.fan_decision_temp_c==71)
 assert(t.stats.fan_decision_percent==100 and t.stats.fan_apply_successes==1)
+assert(t.stats.fan_apply_attempt_decision==2 and t.stats.fan_apply_success_decision==1)
 assert(t.stats.fan_pwm_source=="pwm_apply_failed")
 t=setup()
 t.step(0,550)
 t.step(20)
 t.step(30)
 assert(t.stats.fan_decisions==2 and t.stats.fan_decision_uptime_s==20)
+assert(t.stats.fan_apply_attempt_decision==1 and t.stats.fan_apply_success_decision==1)
 assert(t.stats.fan_apply_attempts==1 and t.stats.fan_apply_successes==1)
 assert(t.stats.fan_apply_success_uptime_s==0 and t.stats.fan_decision_percent==50)
 assert(#t.writes==1 and t.writes[1]==50 and not t.led)
@@ -258,6 +262,7 @@ t.step(0,550)
 t.unavailable=true
 for i=1,8 do t.step(i) end
 assert(#t.writes==2 and t.writes[2]==100 and t.stats.fault_reasons[1]=="fan_clock_unavailable")
+assert(t.stats.fan_unclocked_decisions==1 and t.stats.fan_decision_uptime_s==-1)
 t.unavailable=false
 t.bad_line="unparseable"
 t.step(9)
@@ -271,6 +276,7 @@ assert(#t.writes==2 and t.led, "intermittent time must not toggle PWM")
 t.step(20,550)
 t.step(40,550)
 assert(t.writes[3]==50 and not t.led)
+assert(t.stats.fan_peak_gap_s==nil or t.stats.fan_peak_gap_s==-1)
 t.step(39)
 assert(t.writes[4]==100 and t.led, "regressing uptime")
 
