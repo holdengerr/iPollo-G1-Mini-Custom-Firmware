@@ -2,7 +2,7 @@
 #include "sd_layout.h"
 
 #define ROM "/dev/root /rom squashfs ro 0 0\n"
-#define UPPER "/dev/loop0 /overlay f2fs rw 0 0\n"
+#define UPPER "/dev/loop0 /overlay ext4 rw 0 0\n"
 #define ROOT(mode) "overlay / overlay " mode ",lowerdir=/,upperdir=/overlay/upper,workdir=/overlay/work 0 0\n"
 
 static bool matches(const char *text, bool expected)
@@ -21,6 +21,7 @@ int main(int argc,char **argv)
     char duplicate[]="root=PARTUUID=test root=PARTUUID=test";
     return !(argc==1 && g1_sd_cmdline(valid,"test") &&
         !g1_sd_cmdline(late,"test") && !g1_sd_cmdline(duplicate,"test") &&
+        matches(ROM "/dev/loop0 /overlay f2fs rw 0 0\n" ROOT("rw"),false) &&
         matches(ROM UPPER ROOT("rw"),true) && matches(ROM UPPER ROOT("ro"),false) &&
         matches(ROM "/dev/mtdblock1 /overlay jffs2 rw 0 0\n" ROOT("rw"),false));
 }

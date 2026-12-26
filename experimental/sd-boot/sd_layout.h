@@ -1,6 +1,8 @@
 /* Only the specified SD layout is accepted. No mounts, block reads or writes. */
 #ifndef G1_SD_LAYOUT_H
 #define G1_SD_LAYOUT_H
+#include <linux/loop.h>
+#include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
@@ -71,7 +73,7 @@ static bool g1_sd_mounts(FILE *f)
         if (!strcmp(path,"/rom")) {
             if (++rom!=1 || strcmp(type,"squashfs") || !g1_sd_option(opts,"ro")) return false;
         } else if (!strcmp(path,"/overlay")) {
-            if (++upper!=1 || strcmp(type,"f2fs") || strcmp(src,"/dev/loop0") ||
+            if (++upper!=1 || strcmp(type,"ext4") || strcmp(src,"/dev/loop0") ||
                 !g1_sd_option(opts,"rw")) return false;
         } else if (!strcmp(path,"/")) {
             if (++root!=1 || !g1_sd_option(opts,"rw") || g1_sd_option(opts,"ro") || strcmp(type,"overlay") || !g1_sd_option(opts,"lowerdir=/") ||
@@ -83,7 +85,7 @@ static bool g1_sd_mounts(FILE *f)
     return !ferror(f) && root==1 && upper==1 && rom==1;
 }
 /* Pinned MBR partition 2 on mmcblk0, loop0 on the same partition.
- * Only observes metadata. Never use this to authenticate image contents. */
+ * Opens loop0 read-only for status ioctl, no sector reads. Never use this to authenticate image contents. */
 static inline bool g1_sd_layout(const char *partuuid,uint32_t start_sector,
                                 uint32_t sectors,uint64_t squash_bytes)
 {
@@ -104,13 +106,21 @@ static inline bool g1_sd_layout(const char *partuuid,uint32_t start_sector,
         card.st_rdev!=makedev(179,2) || stat("/rom",&rom) || rom.st_dev!=card.st_rdev ||
         statfs("/rom",&fs) || (unsigned long)fs.f_type!=SQUASHFS_MAGIC ||
         stat("/overlay",&upper) || upper.st_dev!=makedev(7,0) ||
-        statfs("/overlay",&fs) || (unsigned long)fs.f_type!=0xf2f52010UL ||
+        statfs("/overlay",&fs) || (unsigned long)fs.f_type!=EXT4_SUPER_MAGIC ||
         lstat("/overlay/upper",&start) || !S_ISDIR(start.st_mode) || start.st_dev!=upper.st_dev ||
         lstat("/overlay/work",&start) || !S_ISDIR(start.st_mode) || start.st_dev!=upper.st_dev ||
-        !g1_sd_exact(G1_SD_LOOP "/backing_file","/dev/mmcblk0p2\n",sizeof("/dev/mmcblk0p2\n")-1))
+        !g1_sd_exact(G1_SD_LOOP "/backing_file","/mmcblk0p2\n",sizeof("/mmcblk0p2\n")-1))
         return false;
     if (!g1_sd_num(G1_SD_LOOP "/offset",offset) ||
         !g1_sd_num("/sys/class/block/loop0/size",sectors-offset/512)) return false;
+    int fd=open("/dev/loop0",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if (fd<0) return false;
+    struct loop_info64 info={0};
+    bool bound=!fstat(fd,&ref) && S_ISBLK(ref.st_mode) &&
+        ref.st_rdev==upper.st_dev && !ioctl(fd,LOOP_GET_STATUS64,&info) &&
+        info.lo_number==0 && info.lo_rdevice==card.st_rdev &&
+        info.lo_offset==offset && (!info.lo_sizelimit || info.lo_sizelimit==(uint64_t)sectors*512-offset);
+    if (close(fd) || !bound) return false;
     FILE *f=fopen("/proc/self/mounts","re");
     if (!f) return false;
     bool ok=g1_sd_mounts(f);
