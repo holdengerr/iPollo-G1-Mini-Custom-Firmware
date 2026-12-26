@@ -110,6 +110,17 @@ int main(void)
     for (unsigned i=0;i<sizeof inhibited/sizeof inhibited[0];i++)
         put(inhibited[i][0],inhibited[i][1],strlen(inhibited[i][1]));
     assert(legacy_inhibited(root,uid));
+    const char *paths[]={"usr/bin/g1-railmon","usr/bin/custom-mcu-read"};
+    for (unsigned i=0;i<2;i++) {
+        assert(!chmod(paths[i],0755) && !legacy_inhibited(root,uid));
+        assert(!chmod(paths[i],0644) && legacy_inhibited(root,uid));
+        put(paths[i],"changed",7);
+        assert(!legacy_inhibited(root,uid));
+        const char stub[]="#!/bin/sh\nexit 1\n";
+        put(paths[i],stub,sizeof stub-1);
+        assert(legacy_inhibited(root,uid));
+    }
+    puts("Both legacy bridge helpers checked for restored bytes and execute bits");
     put("usr/bin/g1m-miner-supervisor","changed",7);
     assert(!legacy_inhibited(root,uid));
     puts("Effective launch path check detects missing and restored supervisor");

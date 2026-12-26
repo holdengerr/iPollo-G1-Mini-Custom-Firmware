@@ -5,7 +5,7 @@ Use the src directory from ef91483319ae11123f94f4942ff22b46f3bd18bb and
 the ARM binary from debug_roll_check.py. Requires Linux squashfs-tools,
 qemu-arm and the three tests in the adjacent scripts directory. The beta
 init launches Lua except in --cooling-only mode, which requires ARM_CC,
-inhibits miner init and replaces custom-pwmctl. No physical boot qualification.
+inhibits miner init and disables the legacy PWM and bridge helpers. No physical boot qualification.
 That mode only requests maximum duty. No feedback or thermal admission. The diagnostic collector is dormant.
 Timestamps are normalized and inherited internal release labels remain.
 """
@@ -82,6 +82,7 @@ def build(destination, tmp):
         import commission_status
         commission_status.stage(changes)
         added.update((cooling_image.OWNER, cooling_image.SERVICE))
+    nonexec = cooling_image.BRIDGE if cooling else ()
     for path, data in changes.items():
         target = root/path
         require(target.resolve() == target, path)
@@ -91,11 +92,11 @@ def build(destination, tmp):
             require(stat.S_ISREG(before[path][0]) and before[path][1] == 1, path)
         with target.open("xb" if path in added else "wb") as stream:
             stream.write(data)
-        target.chmod(UPDATES[path][1] if path in UPDATES else 0o755)
+        target.chmod(0o644 if path in nonexec else UPDATES[path][1] if path in UPDATES else 0o755)
     expected = inventory(root)
     delta = {k for k in before.keys() | expected.keys() if before.get(k) != expected.get(k)}
     require(delta == set(changes) | extra, "unexpected staging delta "+str(delta ^ set(changes) ^ extra))
-    overlay.check(root, {k:v for k,v in changes.items() if k not in UPDATES})
+    overlay.check(root, {k:v for k,v in changes.items() if k not in UPDATES}, nonexec)
     sp.run(["mksquashfs", root, packed, "-noappend", "-comp", "xz", "-b", "262144",
             "-all-root", "-processors", "2", "-no-progress", "-all-time", "0", "-mkfs-time", "0"],
            check=True, stdout=sp.DEVNULL)
@@ -103,7 +104,7 @@ def build(destination, tmp):
     require(size <= LIMIT, "partition overflow")
     extract(packed, final)
     require(inventory(final) == expected, "round trip mismatch")
-    overlay.check(final, {k:v for k,v in changes.items() if k not in UPDATES})
+    overlay.check(final, {k:v for k,v in changes.items() if k not in UPDATES}, nonexec)
     sp.run(["sh", "-n", final/"www/cgi-bin/custom-miner-status"], check=True)
     sp.run(["qemu-arm", "-L", final, final/"usr/bin/lua", "-e",
             "assert(loadfile('usr/bin/custom-grin-miner.lua'))"], cwd=final, check=True)

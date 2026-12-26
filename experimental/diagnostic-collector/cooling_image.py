@@ -6,6 +6,7 @@ import subprocess as sp
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
+BRIDGE = ("usr/bin/g1-railmon", "usr/bin/custom-mcu-read")
 OWNER = "usr/bin/g1-cooling"
 SERVICE = "etc/init.d/g1-cooling"
 LINK = "etc/rc.d/S98g1-cooling"
@@ -34,13 +35,16 @@ def stage(root, changes):
     changes["etc/init.d/custom-miner"] = INHIBIT
     for name in ("custom-pwmctl", "g1m-miner-supervisor"):
         changes["usr/bin/"+name] = b"#!/bin/sh\nexit 1\n"
+    for path in BRIDGE:
+        changes[path] = b"#!/bin/sh\nexit 1\n"
     with TemporaryDirectory() as tmp:
         # Bind the runtime check to the exact bytes installed by this build.
         header = Path(tmp)/"inhibit_paths.h"
         header.write_text("static const char *const inhibited[][2]={\n" +
             "".join("{"+json.dumps(k)+","+json.dumps(changes[k].decode("ascii"))+"},\n"
                     for k in ("etc/init.d/custom-miner","usr/bin/custom-pwmctl",
-                              "usr/bin/g1m-miner-supervisor"))+"};\n")
+                              "usr/bin/g1m-miner-supervisor", *BRIDGE))+"};\n" +
+            "static const unsigned bridge_count="+str(len(BRIDGE))+";\n")
         flags.extend(["-I",str(tmp)])
         obj, test, arm = [Path(tmp)/name for name in ("fake.o", "test", "owner")]
         sp.run(["cc", *flags, "-DOFFLINE_PWM_TEST", "-Dioctl=g1_fake_ioctl",

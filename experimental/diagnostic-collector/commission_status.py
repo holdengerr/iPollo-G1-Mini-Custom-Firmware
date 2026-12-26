@@ -42,7 +42,7 @@ function showCommissioning(s){
   $("fanavg").textContent=v.fans;
   $("coolingTarget").textContent=v.request;
   $("coolingAge").textContent=v.detail;
-  $("railStatus").textContent="Monitor inactive";
+  $("railStatus").textContent=v.inhibited?"Legacy helpers disabled":"Bridge status unverified";
   $("fault").textContent=v.fault;
   if(!v.inhibited){
     $("subtitle").textContent="Cooling commissioning - Check miner startup paths";

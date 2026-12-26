@@ -60,7 +60,7 @@ printf '%s\\n' '{"ok":false,"source":"debug-uart","error":"supervised capture un
     return result
 
 
-def check(root, expected):
+def check(root, expected, nonexec=()):
     for name, data in expected.items():
         path = root
         for part in name.split("/"):
@@ -68,7 +68,7 @@ def check(root, expected):
             require(not path.is_symlink(), "symlink " + name)
         st = path.stat()
         require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
-                stat.S_IMODE(st.st_mode) == 0o755 and path.read_bytes() == data, name)
+                stat.S_IMODE(st.st_mode) == (0o644 if name in nonexec else 0o755) and path.read_bytes() == data, name)
 
 
 def main():

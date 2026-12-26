@@ -112,7 +112,7 @@ static int status(void) {
     bool inhibited=ok && strstr(data,"\"legacy_inhibited\":true,");
     printf("{\"status\":\"%s\",\"controller_running\":null,"
            "\"commissioning\":true,\"mining_allowed\":false,"
-           "\"rail_telemetry\":{\"ok\":false,\"error\":\"monitor inactive\"},"
+           "\"rail_telemetry\":{\"ok\":false,\"error\":\"no rail telemetry provided\"},"
            "\"status_uptime_s\":%llu.%03llu,\"cooling\":%s}\n",
            inhibited?"legacy startup inhibited":"startup inhibition unverified",
            (unsigned long long)(now/1000),(unsigned long long)(now%1000),ok?data:"null");
