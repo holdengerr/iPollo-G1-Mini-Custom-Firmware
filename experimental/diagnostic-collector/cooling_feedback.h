@@ -284,3 +284,17 @@ static bool after_request(const struct g1_tach *s,unsigned failure,
         s->checked>=s->floor && now>=s->checked && now-s->checked<=MAX_CHECK &&
         now-s->floor<MAX_AGE && !s->failed;
 }
+
+#include "inhibit_paths.h"
+/* Confirm visible legacy launch paths even when a writable overlay is
+ * present. This check alone cannot exclude an already running process. */
+static bool legacy_inhibited(int root,uid_t uid) {
+    for (unsigned i=0;i<sizeof inhibited/sizeof inhibited[0];i++) {
+        char data[512];
+        struct stat st;
+        ssize_t n=read_one(root,inhibited[i][0],data,sizeof data,uid,&st);
+        if (n<1 || n!=st.st_size || n!=(ssize_t)strlen(inhibited[i][1]) ||
+            memcmp(data,inhibited[i][1],n)) return false;
+    }
+    return true;
+}

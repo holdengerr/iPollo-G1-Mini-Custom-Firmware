@@ -24,9 +24,10 @@ function commissioningView(s){
     Array.isArray(c.display_rpm)&&c.display_rpm.length===4&&
     c.display_rpm.every(r=>Number.isInteger(r)&&r>=4025&&r<=12500);
   const complete=current&&Array.isArray(c.failure)&&c.failure.length===4&&c.failure.every(x=>x===0);
-  const ordered=valid&&complete&&c.post_request===true&&c.begin_ms>0&&
+  const ordered=valid&&c.legacy_inhibited===true&&complete&&c.post_request===true&&c.begin_ms>0&&
     c.begin_ms<=c.end_ms&&c.end_ms<c.floor_ms;
   return {
+    inhibited:current&&c.legacy_inhibited===true,
     fans:valid?c.display_rpm.join(" / ")+" indicated rpm":"--",
     request:current&&c.request_pct===100&&elapsed(c.attempt_s)<125?(complete?"100% requested":"PWM command failed"):"Unconfirmed",
     detail:current?(valid?(ordered?"Four tach signals after request":"Signals not linked to latest request"):c.tach_state===0?"Waiting for tach signals":"Tach feedback unavailable"):"Cooling status unavailable",
@@ -43,7 +44,11 @@ function showCommissioning(s){
   $("coolingAge").textContent=v.detail;
   $("railStatus").textContent="Monitor inactive";
   $("fault").textContent=v.fault;
-  setState("mining inhibited","warn");
+  if(!v.inhibited){
+    $("subtitle").textContent="Cooling commissioning - Check miner startup paths";
+    $("runstatus").textContent="Startup inhibition unverified";
+    setState("check startup","bad");
+  }else setState("mining inhibited","warn");
 }
 """
 

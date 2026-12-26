@@ -104,6 +104,15 @@ int main(void)
     put("proc/45/cmdline",reader,sizeof reader);
     assert(!cooling_generation(root,uid,45,&birth));
     puts("Cooling owner PID reuse and status caller excluded");
+    assert(!mkdir("etc",0700) && !mkdir("etc/init.d",0700));
+    assert(!mkdir("usr",0700) && !mkdir("usr/bin",0700));
+    assert(!legacy_inhibited(root,uid));
+    for (unsigned i=0;i<sizeof inhibited/sizeof inhibited[0];i++)
+        put(inhibited[i][0],inhibited[i][1],strlen(inhibited[i][1]));
+    assert(legacy_inhibited(root,uid));
+    put("usr/bin/g1m-miner-supervisor","changed",7);
+    assert(!legacy_inhibited(root,uid));
+    puts("Effective launch path check detects missing and restored supervisor");
     assert(!close(root));
     int fd=open("lock",O_RDWR|O_CREAT|O_EXCL,0600);
     assert(fd>=0 && !history(fd,true));

@@ -61,18 +61,19 @@ int main(void) {
 #include "cooling_feedback.h"
 static struct g1_tach tach;
 static int state;
+static bool paths_ok;
 static uint64_t owner_birth;
 static int publish(unsigned current,unsigned latched,uint64_t begin,uint64_t end) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return -1;
     uint64_t now=(uint64_t)t.tv_sec*1000+t.tv_nsec/1000000;
-    bool post=state==GT_READY && after_request(&tach,current,begin,end,now);
+    bool post=paths_ok && state==GT_READY && after_request(&tach,current,begin,end,now);
     char data[512];
     int len=snprintf(data,sizeof data,
-        "{\"pid\":%ld,\"owner_birth\":%llu,\"uptime_s\":%lld,\"attempt_s\":%lld,\"request_pct\":100,"
+        "{\"pid\":%ld,\"owner_birth\":%llu,\"uptime_s\":%lld,\"attempt_s\":%lld,\"request_pct\":100,\"legacy_inhibited\":%s,"
         "\"begin_ms\":%llu,\"end_ms\":%llu,\"post_request\":%s,"
         "\"failure\":[%u,%u,%u,%u],\"latched_mask\":%u,\"tach_state\":%d,\"tach_pid\":%u,\"birth\":%llu,\"floor_ms\":%llu,\"display_rpm\":[%u,%u,%u,%u],\"mining_allowed\":false}\n",
-        (long)getpid(),(unsigned long long)owner_birth,(long long)t.tv_sec,begin?(long long)(begin/1000):-1LL,
+        (long)getpid(),(unsigned long long)owner_birth,(long long)t.tv_sec,begin?(long long)(begin/1000):-1LL,paths_ok?"true":"false",
         (unsigned long long)begin,(unsigned long long)end,post?"true":"false",current&255,(current>>8)&255,
         (current>>16)&255,current>>24,latched,state,tach.pid,
         (unsigned long long)tach.birth,(unsigned long long)tach.floor,
@@ -108,10 +109,12 @@ static int status(void) {
         ok=root>=0 && cooling_generation(root,0,pid,&expected);
         if (root>=0 && close(root)) ok=false;
     }
-    printf("{\"status\":\"mining inhibited\",\"controller_running\":false,"
+    bool inhibited=ok && strstr(data,"\"legacy_inhibited\":true,");
+    printf("{\"status\":\"%s\",\"controller_running\":null,"
            "\"commissioning\":true,\"mining_allowed\":false,"
            "\"rail_telemetry\":{\"ok\":false,\"error\":\"monitor inactive\"},"
            "\"status_uptime_s\":%llu.%03llu,\"cooling\":%s}\n",
+           inhibited?"legacy startup inhibited":"startup inhibition unverified",
            (unsigned long long)(now/1000),(unsigned long long)(now%1000),ok?data:"null");
     return 0;
 }
@@ -157,6 +160,8 @@ int main(int argc,char **argv) {
                 due=0;
             } else due=end+(current?2000:120000);
         }
+        paths_ok=root>=0 && legacy_inhibited(root,0);
+        if (!paths_ok) latched|=0x00800000u;
         uint64_t now=monotonic_ms();
         if (state!=GT_STOP) {
             bool priming=state==GT_PRIMING;
