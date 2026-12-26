@@ -1,6 +1,6 @@
 """Offline only. Create a new non-release SquashFS. Never flash this output.
 
-Usage: python3 collector_rootfs.py NEW_FILE BETA1_SQUASHFS EF91483_SRC ARM_COLLECTOR
+Usage: python3 collector_rootfs.py [--separate-tach] NEW_FILE BETA1_SQUASHFS EF91483_SRC ARM_COLLECTOR
 Use the src directory from ef91483319ae11123f94f4942ff22b46f3bd18bb and
 the ARM binary from debug_roll_check.py. Requires Linux squashfs-tools,
 qemu-arm and the three tests in the adjacent scripts directory. The beta
@@ -69,6 +69,10 @@ def build(destination, tmp):
         data = (SOURCE/source).read_bytes().replace(b"\r\n", b"\n")
         require(sha256(data).hexdigest() == digest, source)
         changes[path] = data
+    extra = set()
+    if separate_tach:
+        import tach_service
+        extra = tach_service.stage(root, changes)
     for path, data in changes.items():
         target = root/path
         require(target.resolve() == target, path)
@@ -81,7 +85,7 @@ def build(destination, tmp):
         target.chmod(UPDATES[path][1] if path in UPDATES else 0o755)
     expected = inventory(root)
     delta = {k for k in before.keys() | expected.keys() if before.get(k) != expected.get(k)}
-    require(delta == set(changes), "unexpected staging delta "+str(delta ^ set(changes)))
+    require(delta == set(changes) | extra, "unexpected staging delta "+str(delta ^ set(changes) ^ extra))
     overlay.check(root, {k:v for k,v in changes.items() if k not in UPDATES})
     sp.run(["mksquashfs", root, packed, "-noappend", "-comp", "xz", "-b", "262144",
             "-all-root", "-processors", "2", "-no-progress", "-all-time", "0", "-mkfs-time", "0"],
@@ -100,6 +104,8 @@ def build(destination, tmp):
     for case in ("fan-loss", "pool-fifo", "result-history"):
         sp.run(["qemu-arm", "-L", final, final/"usr/bin/lua",
                 SOURCE.parent/"scripts"/f"test-{case}.lua"], cwd=tmp, check=True, timeout=30)
+    if separate_tach:
+        tach_service.check_reader(final, tmp)
     raw = packed.read_bytes()
     with destination.open("xb") as stream:
         stream.write(raw)
@@ -108,6 +114,9 @@ def build(destination, tmp):
 
 
 if __name__ == "__main__":
+    separate_tach = sys.argv[1:2] == ["--separate-tach"]
+    if separate_tach:
+        del sys.argv[1]
     if len(sys.argv) == 5:
         IMAGE, SOURCE, collector = (Path(x).resolve(strict=True) for x in sys.argv[2:])
     elif len(sys.argv) == 2:
