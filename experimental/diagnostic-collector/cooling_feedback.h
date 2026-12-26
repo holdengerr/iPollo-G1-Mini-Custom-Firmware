@@ -184,3 +184,12 @@ static bool save_history(int fd,unsigned bits) {
     unsigned pair[2]={bits,~bits};
     return pwrite(fd,pair,sizeof pair,0)==sizeof pair && !ftruncate(fd,sizeof pair);
 }
+
+/* Order only. The four tach inputs have no established PWM pairing.
+ * Require a strictly later millisecond bin even when both stamps round down. */
+static bool after_request(const struct g1_tach *s,unsigned failure,
+                          uint64_t begin,uint64_t end,uint64_t now) {
+    return !failure && begin && end>=begin && s->floor>end &&
+        s->checked>=s->floor && now>=s->checked && now-s->checked<=MAX_CHECK &&
+        now-s->floor<MAX_AGE && !s->failed;
+}

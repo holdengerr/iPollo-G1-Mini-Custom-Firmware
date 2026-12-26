@@ -50,14 +50,18 @@ int main(void) {
 #include "cooling_feedback.h"
 static struct g1_tach tach;
 static int state;
-static int publish(unsigned current,unsigned latched,long long attempted) {
+static int publish(unsigned current,unsigned latched,uint64_t begin,uint64_t end) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return -1;
+    uint64_t now=(uint64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+    bool post=state==GT_READY && after_request(&tach,current,begin,end,now);
     char data[512];
     int len=snprintf(data,sizeof data,
         "{\"pid\":%ld,\"uptime_s\":%lld,\"attempt_s\":%lld,\"request_pct\":100,"
+        "\"begin_ms\":%llu,\"end_ms\":%llu,\"post_request\":%s,"
         "\"failure\":[%u,%u,%u,%u],\"latched_mask\":%u,\"tach_state\":%d,\"tach_pid\":%u,\"birth\":%llu,\"floor_ms\":%llu,\"display_rpm\":[%u,%u,%u,%u],\"mining_allowed\":false}\n",
-        (long)getpid(),(long long)t.tv_sec,attempted,current&255,(current>>8)&255,
+        (long)getpid(),(long long)t.tv_sec,begin?(long long)(begin/1000):-1LL,
+        (unsigned long long)begin,(unsigned long long)end,post?"true":"false",current&255,(current>>8)&255,
         (current>>16)&255,current>>24,latched,state,tach.pid,
         (unsigned long long)tach.birth,(unsigned long long)tach.floor,
         tach.rpm[0],tach.rpm[1],tach.rpm[2],tach.rpm[3]);
@@ -111,7 +115,7 @@ int main(int argc,char **argv) {
     struct stat st;
     if (lock<0 || fstat(lock,&st) || !S_ISREG(st.st_mode) || st.st_uid ||
         (st.st_mode&077) || st.st_nlink!=1 || flock(lock,LOCK_EX|LOCK_NB)) return 1;
-    unsigned latched=history(lock,fresh),current=0,until=0;
+    unsigned latched=history(lock,fresh),current=0;
     unsigned saved=~latched;
     int root=open("/",O_DIRECTORY|O_CLOEXEC|O_RDONLY);
     uint64_t start=monotonic_ms();
@@ -124,14 +128,18 @@ int main(int argc,char **argv) {
         }
         close(boot);
     }
-    long long attempted=-1;
+    uint64_t begin=0,end=0,due=0;
     for (;;) {
-        if (!until) {
-            struct timespec t;
-            attempted=clock_gettime(CLOCK_MONOTONIC,&t)?-1:(long long)t.tv_sec;
+        uint64_t tick=monotonic_ms();
+        if (!tick || !due || tick>=due || tick<end) {
+            begin=tick;
             current=apply();
+            end=monotonic_ms();
             latched|=current;
-            until=current?8:480;
+            if (!begin || end<begin) {
+                latched|=HISTORY_ERROR;
+                due=0;
+            } else due=end+(current?2000:120000);
         }
         uint64_t now=monotonic_ms();
         if (state!=GT_STOP) {
@@ -143,7 +151,7 @@ int main(int argc,char **argv) {
                 if (!priming || late || !tach.boot || root<0) {
                     state=GT_STOP;
                     latched|=TACH_LOSS;
-                    until=1;
+                    due=0;
                 }
                 uint64_t boot_tag=tach.boot;
                 tach=(struct g1_tach){.boot=boot_tag};
@@ -151,14 +159,13 @@ int main(int argc,char **argv) {
                 state=GT_READY;
             }
         }
-        if (publish(current,latched,attempted)) latched|=HISTORY_ERROR;
+        if (publish(current,latched,begin,end)) latched|=HISTORY_ERROR;
         if (saved!=latched) {
             if (save_history(lock,latched)) saved=latched;
             else latched|=HISTORY_ERROR;
         }
         struct timespec delay={0,250000000};
         while (nanosleep(&delay,&delay) && errno==EINTR) {}
-        until--;
     }
 }
 #endif

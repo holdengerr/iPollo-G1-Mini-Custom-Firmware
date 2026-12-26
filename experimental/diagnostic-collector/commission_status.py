@@ -23,10 +23,13 @@ function commissioningView(s){
   const valid=current&&c.tach_state===1&&c.floor_ms>0&&elapsed(c.floor_ms/1000)<12&&
     Array.isArray(c.display_rpm)&&c.display_rpm.length===4&&
     c.display_rpm.every(r=>Number.isInteger(r)&&r>=4025&&r<=12500);
+  const complete=current&&Array.isArray(c.failure)&&c.failure.length===4&&c.failure.every(x=>x===0);
+  const ordered=valid&&complete&&c.post_request===true&&c.begin_ms>0&&
+    c.begin_ms<=c.end_ms&&c.end_ms<c.floor_ms;
   return {
     fans:valid?c.display_rpm.join(" / ")+" indicated rpm":"--",
-    request:current&&c.request_pct===100&&elapsed(c.attempt_s)<125?"100% requested":"Unconfirmed",
-    detail:current?(valid?"Four tach signals":c.tach_state===0?"Waiting for tach signals":"Tach feedback unavailable"):"Cooling status unavailable",
+    request:current&&c.request_pct===100&&elapsed(c.attempt_s)<125?(complete?"100% requested":"PWM command failed"):"Unconfirmed",
+    detail:current?(valid?(ordered?"Four tach signals after request":"Signals not linked to latest request"):c.tach_state===0?"Waiting for tach signals":"Tach feedback unavailable"):"Cooling status unavailable",
     fault:current&&Number.isInteger(c.latched_mask)&&c.latched_mask!==0?
       "Recorded fault mask 0x"+c.latched_mask.toString(16):"Temperature unverified"
   };
@@ -34,7 +37,7 @@ function commissioningView(s){
 function showCommissioning(s){
   const v=commissioningView(s);
   for(const id of ["temp","powerCard","vddr","vcore","ddr","coreResets"])$(id).textContent="--";
-  $("subtitle").textContent="Cooling commissioning Ã‚Â· Mining inhibited";
+  $("subtitle").textContent="Cooling commissioning - Mining inhibited";
   $("fanavg").textContent=v.fans;
   $("coolingTarget").textContent=v.request;
   $("coolingAge").textContent=v.detail;

@@ -57,5 +57,15 @@ int main(void)
     assert(fd>=0 && history(fd,false)==(RESTARTED|TACH_LOSS|4));
     assert(!ftruncate(fd,3) && history(fd,false)==(RESTARTED|HISTORY_ERROR));
     assert(!close(fd));
+    struct g1_tach q={.floor=150,.checked=250};
+    assert(after_request(&q,0,100,149,251));
+    assert(!after_request(&q,0,100,150,251)); /* same bin */
+    assert(!after_request(&q,0,100,151,251)); /* old sample */
+    assert(!after_request(&q,4,100,149,251)); /* partial apply */
+    assert(!after_request(&q,0,100,149,1251));
+    assert(!after_request(&q,0,150,149,251));
+    q.checked=12150;
+    assert(!after_request(&q,0,100,149,12150));
+    puts("Post-request ordering, failed channel and stale feedback checks passed");
     puts("Tach publication floor, PID, birth, zero and interrupted restart record passed");
 }
