@@ -41,9 +41,16 @@ def trial(tmp, master, slave, mode=None):
         host=tmp/"controller"
         sp.run(["cc","-std=gnu11",*FLAGS[1:],HERE/"debug_child.c",
                 HERE/"debug_child_check.c","-o",host],check=True)
-        with tempfile.TemporaryFile() as log:
+        def run(which):
             sp.run([host,exe,"rolling",Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-                    str(master),str(mode)],pass_fds=(master,),stderr=log,timeout=5,check=True)
+                    str(master),str(which)],pass_fds=(master,),cwd=tmp,stderr=sp.PIPE,timeout=5,check=True)
+        run(mode)
+        path=tmp/"rolling.log"
+        log=path.read_bytes()
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert b"debug start " in log and b"debug end " in log and b"debug bytes=" in log
+        run(3)
+        assert path.read_bytes()==log
         assert termios.tcgetattr(slave)==original
         return
     os.set_blocking(master,False)

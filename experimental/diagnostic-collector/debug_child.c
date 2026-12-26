@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "debug_child.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -17,7 +19,7 @@ static uint64_t now_ns(void) {
 }
 
 static bool launch(struct debug_child *d,const char *exe,const char *stage,
-                 const char *boot,unsigned window,uint64_t arm_by,bool rolling) {
+                 const char *boot,unsigned window,uint64_t arm_by,bool rolling,int directory) {
     uint64_t now=now_ns();
     if (!d || d->owner || !exe || *exe!='/' || !stage || !boot || !now ||
         window<1000 || window>120000 || arm_by<=now ||
@@ -26,6 +28,17 @@ static bool launch(struct debug_child *d,const char *exe,const char *stage,
                              .end=now+(uint64_t)window*1000000};
     int pair[2];
     if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK,0,pair)) return false;
+    int log=-1;
+    if (rolling) {
+        struct stat st;
+        if (directory<3 || fstat(directory,&st) || !S_ISDIR(st.st_mode) ||
+            st.st_uid!=geteuid() || (st.st_mode&07777)!=0700 ||
+            (log=openat(directory,"rolling.log",O_WRONLY|O_CLOEXEC|O_NOFOLLOW|O_CREAT|O_EXCL,0600))<3) {
+            if (log>=0) close(log);
+            close(pair[0]); close(pair[1]);
+            return false;
+        }
+    }
     posix_spawn_file_actions_t actions;
     bool init=!posix_spawn_file_actions_init(&actions);
     char ms[16];
@@ -34,10 +47,13 @@ static bool launch(struct debug_child *d,const char *exe,const char *stage,
     char *env[]={"LC_ALL=C",NULL};
     pid_t child;
     bool ok=init && pair[0]>=3 && pair[1]>3 &&
+        (!rolling || (!posix_spawn_file_actions_adddup2(&actions,log,2) &&
+                      !posix_spawn_file_actions_addclose(&actions,log))) &&
         !posix_spawn_file_actions_addclose(&actions,pair[0]) &&
         !posix_spawn_file_actions_adddup2(&actions,pair[1],3) &&
         !posix_spawn_file_actions_addclose(&actions,pair[1]) &&
         !posix_spawn(&child,exe,&actions,NULL,args,env);
+    if (log>=0) close(log);
     if (init) posix_spawn_file_actions_destroy(&actions);
     close(pair[1]);
     if (!ok) { close(pair[0]); return false; }
@@ -49,11 +65,11 @@ static bool launch(struct debug_child *d,const char *exe,const char *stage,
 
 bool debug_spawn(struct debug_child *d,const char *exe,const char *stage,
                  const char *boot,unsigned window,uint64_t arm_by) {
-    return launch(d,exe,stage,boot,window,arm_by,false);
+    return launch(d,exe,stage,boot,window,arm_by,false,-1);
 }
-bool debug_roll_spawn(struct debug_child *d,const char *exe,const char *boot,
+bool debug_roll_spawn(struct debug_child *d,int directory,const char *exe,const char *boot,
                       unsigned window,uint64_t arm_by) {
-    return launch(d,exe,"/tmp/ttyS2-debug-raw.bin",boot,window,arm_by,true);
+    return launch(d,exe,"/tmp/ttyS2-debug-raw.bin",boot,window,arm_by,true,directory);
 }
 
 static int fail(struct debug_child *d) { d->failed=true; return -1; }

@@ -16,8 +16,9 @@ struct debug_child {
 };
 bool debug_spawn(struct debug_child *, const char *exe, const char *stage,
                  const char *boot, unsigned window_ms, uint64_t arm_by_ns);
-/* Bounded rolling diagnostic only. Fresh boot id required. */
-bool debug_roll_spawn(struct debug_child *,const char *exe,const char *boot,
+/* Bounded rolling diagnostic only. Fresh boot id and owned 0700
+ * directory fd (CLOEXEC) required. Never truncate an existing rolling.log. */
+bool debug_roll_spawn(struct debug_child *,int directory,const char *exe,const char *boot,
                       unsigned window_ms,uint64_t arm_by_ns);
 /* Pending = 0, ready (or clean controlled retirement) = 1, failed = -1.
  * Continue retirement polling on a failed stream until reaped or escalated.

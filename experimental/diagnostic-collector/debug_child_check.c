@@ -41,7 +41,16 @@ int main(int argc,char **argv) {
     }
     struct debug_child d={0};
     if (!strcmp(argv[2],"rolling")) {
-        assert(debug_roll_spawn(&d,argv[1],argv[3],expire==1?1000:3000,stamp()+800000000));
+        int directory=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        assert(directory>=3);
+        if (expire==3) {
+            assert(!debug_roll_spawn(&d,directory,argv[1],argv[3],3000,stamp()+800000000));
+            assert(!d.pid && d.failed);
+            close(directory);
+            return 0;
+        }
+        assert(debug_roll_spawn(&d,directory,argv[1],argv[3],expire==1?1000:3000,stamp()+800000000));
+        close(directory);
     } else assert(debug_spawn(&d,argv[1],argv[2],argv[3],expire==1?1000:3000,stamp()+800000000));
     int r;
     while (!(r=debug_check(&d))) usleep(1000);
