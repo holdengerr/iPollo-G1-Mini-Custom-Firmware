@@ -2,6 +2,8 @@
 
 `/cgi-bin/g1-power` on the miner. Fields may be added within version 1. Existing ones keep their name and meaning.
 
+**Status:** the script answers correctly when run directly on the miner. Replies through the web server are not yet confirmed.
+
 ## GET
 
 No login, like `custom-miner-status`. Safe to poll every 2 s.
@@ -42,6 +44,7 @@ Form body, same login cookie as `g1-admin`.
 Errors: 401 `login_required`, 409 `busy`, 400 `action` or `value`. All replies are JSON with `api` and `ok`.
 
 The older `g1-admin` stop only ends the mining program. The guard notices the running ASIC and enters standby after about a minute.
+During that minute `state` is `FAULT` with the note `nothing is supervising the ASIC`, and `guard.mode` is `compute_without_miner`.
 Dashboards should use this API instead.
 
 ## Other miners

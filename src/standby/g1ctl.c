@@ -825,6 +825,7 @@ static int guard(const char *power)
                          t_fans = held_for(&fans, mining && !tach(&spin, r)),
                          t_hung = held_for(&hung, mining && !access("/tmp/custom-miner-stats.json", F_OK) && quiet(&stats, "/tmp/custom-miner-stats.json") > 180),
                          t_hot = held_for(&hot, sensor >= CODE_FULL), t_blind = held_for(&blind, mining && !ok && !loading);
+            if (running && !mining && !tach(&spin, r)) tach_start();     /* the service stop ends the reader */
             const char *why = "";
             const bool need = held_for(&lost, reset) >= 60 || t_fans >= 30 || t_hung >= 0 || t_hot >= 0 || t_blind >= 120 || t_orphan >= 30;
             if (need && !full) printf("event=full_cooling fans=%.0f hung=%.0f hot=%.0f blind=%.0f orphan=%.0f sensor=%d tach=%d/%d/%d/%d up=%.2f\n",

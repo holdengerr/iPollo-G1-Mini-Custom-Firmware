@@ -38,7 +38,7 @@ for a crash, and a latched regulator communication flag treated as a power fault
 shown only by `test_pmbus.c`. Repeated line writes and voltage writes were not logged during the cycles, so it is unknown whether any occurred. 
 
 With the installed package: `restart` once, 48 s to an accepted share. With the mining service stopped on purpose, the guard
-held the ASIC 63 s later and reached standby unaided. The fan, hung-miner and temperature stops have not been provoked on the miner, and
+held the ASIC about 65 s later and reached standby unaided. The fan, hung-miner and temperature stops have not been provoked on the miner, and
 a power-on with `startup standby` has not been tried.
 
 ## Limits
