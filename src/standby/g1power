@@ -1,0 +1,54 @@
+#!/bin/sh
+# g1power stop|start|restart|status   Mining, standby and back, without a Linux reboot.
+# Standby settings may be overridden in /tmp/g1power.conf (CORE_MV COOL LIMIT FANS MODE).
+CTL=${G1CTL:-/tmp/g1ctl}; JSON=/tmp/g1-power.json; LOG=/tmp/g1-power.log; LOCK=/tmp/g1-power.lock
+CORE_MV=860; COOL=1300; LIMIT=1450; FANS=0; MODE=reset
+[ -f /tmp/g1power.conf ] && . /tmp/g1power.conf
+export LC_ALL=C
+up() { cut -d. -f1 /proc/uptime; }
+state() { sed -n 's/.*"state":"\([A-Z_]*\)".*/\1/p' $JSON 2>/dev/null; }
+mining() { pidof g1m-miner-supervisor >/dev/null; }
+say() { echo "$(cut -d' ' -f1 /proc/uptime) $*" | tee -a $LOG; }
+uart_free() { for f in /proc/[0-9]*/fd/*; do [ "$(readlink "$f" 2>/dev/null)" = /dev/ttyS1 ] && return 1; done; return 0; }
+wait_for() { # seconds states...
+  end=$(($(up) + $1)); shift
+  while [ "$(up)" -lt "$end" ]; do
+    s=$(state); for w in "$@"; do [ "$s" = "$w" ] && return 0; done
+    [ "$s" = FAULT ] && return 1; sleep 1
+  done; return 1; }
+
+do_stop() {
+  pidof "$(basename $CTL)" >/dev/null && { say "already $(state)"; return 0; }
+  rm -f $JSON
+  /usr/bin/custom-pwmctl 100 >/dev/null
+  mining && say "stopping mining"
+  /etc/init.d/custom-miner stop >/dev/null 2>&1
+  i=0; until uart_free; do i=$((i + 1)); [ $i -gt 15 ] && { say "FAULT miner did not exit"; return 1; }; sleep 1; done
+  # The service stop also ends the tach reader, which standby still wants.
+  pidof custom-fantach >/dev/null || /usr/bin/custom-fantach </dev/null >/dev/null 2>&1 &
+  $CTL standby $CORE_MV $COOL $LIMIT $FANS $MODE </dev/null >>$LOG 2>&1 &
+  wait_for 120 COOLING_DOWN STANDBY || { say "FAULT standby not reached: $(state)"; return 1; }
+  say "compute stopped, state $(state)"; }
+
+do_start() {
+  mining && { say "already MINING"; return 0; }
+  p=$(pidof "$(basename $CTL)")
+  if [ -n "$p" ]; then
+    kill -TERM $p
+    i=0; while pidof "$(basename $CTL)" >/dev/null; do i=$((i + 1)); [ $i -gt 60 ] && { say "FAULT standby did not end"; return 1; }; sleep 1; done
+    [ "$(state)" = STARTING ] || { say "FAULT not safe to start: $(state)"; return 1; }
+  fi
+  killall custom-fantach 2>/dev/null
+  say "starting mining"
+  /etc/init.d/custom-miner start >/dev/null 2>&1 || { say "FAULT miner start"; return 1; }
+  sleep 2; mining || { say "FAULT miner exited"; return 1; }
+  echo "{\"state\":\"MINING\",\"uptime\":$(up)}" >$JSON; say "mining service running"; }
+
+exec 9>$LOCK; flock -n 9 || [ "$1" = status ] || { echo busy; exit 3; }
+case "$1" in
+  stop) do_stop 9>&- ;;
+  start) do_start 9>&- ;;
+  restart) do_stop 9>&- && do_start 9>&- ;;
+  status) if mining; then echo '{"state":"MINING"}'; else cat $JSON 2>/dev/null || echo '{"state":"UNKNOWN"}'; fi ;;
+  *) echo "usage: g1power stop|start|restart|status"; exit 2 ;;
+esac
