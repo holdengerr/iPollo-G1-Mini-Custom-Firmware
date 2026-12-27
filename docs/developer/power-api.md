@@ -12,7 +12,7 @@ No login, like `custom-miner-status`. Safe to poll every 2 s.
 {"api":1,"state":"STANDBY","busy":false,"startup":"mining",
  "detail":{"clocks_held":null,"g22_in_reset":true,"sensor_code":1236,"soc_c":41,"fan_fault":false,"fan_permille":0,"core_target_mv":860,"events":0,"note":"..."},
  "regulator_bus":{"transactions":310,"read_retries":0,"write_retries":0,"restore_retries":0,"line_repeats":0,"recovered":0,"failed":0},
- "guard":{"mode":"standby_owned","full_cooling":false,"last_stop":"","sensor_code":0,"soc_c":41,"tach":[0,0,0,0]}}
+ "guard":{"mode":"standby_owned","full_cooling":false,"last_stop":"","temperature_watched":false,"sensor_code":0,"soc_c":41,"tach":[0,0,0,0]}}
 ```
 
 | `state` | Show as | Allowed action |
@@ -30,6 +30,7 @@ No login, like `custom-miner-status`. Safe to poll every 2 s.
 - `regulator_bus` counts since Linux started, or null before first use. `recovered` and `failed` are the outcomes of retried transactions.
 - `guard` is null when the guard service is not running. Show that as a warning. `last_stop` is the reason if the guard stopped mining:
   `compute_without_miner`, `fan_failure`, `miner_hung`, `too_hot`.
+- `guard.temperature_watched` is false in standby, and while mining with a G22 image the guard does not know. Then the miner must watch temperature itself.
 - `sensor_code` is not degrees. `soc_c` is the Linux chip in degrees C, untrimmed, good to a few degrees.
 
 ## POST

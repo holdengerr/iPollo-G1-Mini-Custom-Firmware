@@ -798,6 +798,8 @@ static int guard(const char *power)
     struct since orphan = { 0 }, fans = { 0 }, hung = { 0 }, hot = { 0 }, blind = { 0 }, lost = { 0 };
     bool full = false;
     const char *stopped = "";
+    int known = -1, age = 0;
+    bool was = false;
     char command[160];
     snprintf(command, sizeof command, "%s stop guard >/dev/null 2>&1", power);
     puts("guard started"); fflush(stdout);
@@ -814,18 +816,26 @@ static int guard(const char *power)
             const bool loading = !system("pidof custom-mcu-loader >/dev/null");     /* the loader does not take the lock */
             uint32_t a = 0, b = 0, w = 0;
             bool ok = false;
+            /* The sensor word is only where it is in the installed images. For any other image the miner must watch temperature. */
+            if (reset || loading) known = -1;
+            else if (known < 0 || mining != was || (!known && ++age >= 12)) {      /* only after a change, to keep reads few */
+                uint32_t v;
+                take(); known = rd(APP_CRC, &v) ? known_app() : -1; drop();
+                age = 0;
+            }
+            was = mining;
             if (!reset && !loading) {            /* clock gates and status word only: no ASIC work registers */
                 take();
-                ok = rd(GATE_A, &a) && rd(GATE_B, &b) && rd(STATUS_WORD, &w);
+                ok = rd(GATE_A, &a) && rd(GATE_B, &b) && (known != 1 || rd(STATUS_WORD, &w));
                 drop();
-                if (ok) sensor = code(w & 0xffff);
+                if (ok && known == 1) sensor = code(w & 0xffff);
             }
             const bool running = ok && (a != HELD || b != HELD);     /* clocks released, whatever the ASIC does with them */
             const double t_orphan = held_for(&orphan, running && !mining),
                          t_fans = held_for(&fans, mining && !tach(&spin, r)),
                          t_hung = held_for(&hung, mining && !access("/tmp/custom-miner-stats.json", F_OK) && quiet(&stats, "/tmp/custom-miner-stats.json") > 180),
                          t_hot = held_for(&hot, sensor >= CODE_FULL), t_blind = held_for(&blind, mining && !ok && !loading);
-            if (running && !mining && !tach(&spin, r)) tach_start();     /* the service stop ends the reader */
+            if ((mining || running) && !loading && !tach(&spin, r)) tach_start();     /* a service stop ends the reader */
             const char *why = "";
             const bool need = held_for(&lost, reset) >= 60 || t_fans >= 30 || t_hung >= 0 || t_hot >= 0 || t_blind >= 120 || t_orphan >= 30;
             if (need && !full) printf("event=full_cooling fans=%.0f hung=%.0f hot=%.0f blind=%.0f orphan=%.0f sensor=%d tach=%d/%d/%d/%d up=%.2f\n",
@@ -847,8 +857,8 @@ static int guard(const char *power)
         }
         FILE *f = fopen("/tmp/g1-guard.json.tmp", "w");
         if (f) {
-            fprintf(f, "{\"mode\":\"%s\",\"uptime\":%.0f,\"full_cooling\":%s,\"last_stop\":\"%s\",\"sensor_code\":%d,\"soc_c\":%d,\"tach\":[%d,%d,%d,%d]}\n",
-                    mode, now(), full ? "true" : "false", stopped, sensor, soc_temp(), r[0], r[1], r[2], r[3]);
+            fprintf(f, "{\"mode\":\"%s\",\"uptime\":%.0f,\"full_cooling\":%s,\"last_stop\":\"%s\",\"temperature_watched\":%s,\"sensor_code\":%d,\"soc_c\":%d,\"tach\":[%d,%d,%d,%d]}\n",
+                    mode, now(), full ? "true" : "false", stopped, sensor ? "true" : "false", sensor, soc_temp(), r[0], r[1], r[2], r[3]);
             if (!fclose(f)) rename("/tmp/g1-guard.json.tmp", "/tmp/g1-guard.json");
         }
         fflush(stdout);

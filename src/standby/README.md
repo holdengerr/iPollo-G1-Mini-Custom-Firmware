@@ -40,6 +40,8 @@ shown only by `test_pmbus.c`. Repeated line writes and voltage writes were not l
 45 minutes of standby with the G22 in reset: 9.98 W on average (9.9 to 10.5 W), fans 1,325 to 1,400 RPM, Linux chip at most 27 °C, no fan
 fault, then an accepted share 80 s after the start command.
 
+After an ordinary reboot from mining, the guard and mining came back unaided and the first share was accepted 78 s after boot (one run).
+
 With the installed package: `restart` once, 48 s to an accepted share. With the mining service stopped on purpose, the guard
 held the ASIC about 65 s later and reached standby unaided. The fan, hung-miner and temperature stops have not been provoked on the miner, and
 a power-on with `startup standby` has not been tried.
