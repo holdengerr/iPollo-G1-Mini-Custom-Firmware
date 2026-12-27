@@ -2,7 +2,7 @@
 
 `/cgi-bin/g1-power` on the miner. Fields may be added within version 1. Existing ones keep their name and meaning.
 
-**Status:** the script answers correctly when run directly on the miner. Replies through the web server are not yet confirmed.
+**Status:** confirmed over HTTP on the miner: GET 200, POST 401 without login, 200 with login, 400 for a bad action. `stop`, `start` and `restart` through the API have not been run on the miner.
 
 ## GET
 

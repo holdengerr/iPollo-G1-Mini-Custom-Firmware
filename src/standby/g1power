@@ -69,6 +69,7 @@ do_status() {
 
 do_startup() {
   case "$1" in '') echo "$STARTUP"; return 0 ;; mining|standby) ;; *) return 2 ;; esac
+  [ "$1" = "$STARTUP" ] && [ -f "$CONF" ] && { echo "$1"; return 0; }     # no flash write for no change
   grep -v '^STARTUP=' "$CONF" 2>/dev/null >"$CONF.t"; echo "STARTUP=$1" >>"$CONF.t"; mv "$CONF.t" "$CONF"
   if [ "$1" = mining ]; then /etc/init.d/custom-miner enable; else /etc/init.d/custom-miner disable; fi
   echo "$1"; }
