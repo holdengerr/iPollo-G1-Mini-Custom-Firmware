@@ -41,10 +41,10 @@ shown only by `test_pmbus.c`. Repeated line writes and voltage writes were not l
 fault, then an accepted share 80 s after the start command.
 
 After an ordinary reboot from mining, the guard and mining came back unaided and the first share was accepted 78 s after boot (one run).
+With `startup standby`, a reboot led to standby 81 s after boot without starting the miner (one run). A 12 V power-on has not been tried in either setting.
 
 With the installed package: `restart` once, 48 s to an accepted share. With the mining service stopped on purpose, the guard
-held the ASIC about 65 s later and reached standby unaided. The fan, hung-miner and temperature stops have not been provoked on the miner, and
-a power-on with `startup standby` has not been tried.
+held the ASIC about 65 s later and reached standby unaided. The fan, hung-miner and temperature stops have not been provoked on the miner.
 
 ## Limits
 
