@@ -26,7 +26,7 @@ A supervisor process restores the G22, the core voltage and 100 % fans if the st
 20 consecutive cycles on one miner, each from live mining to standby (about 10 W at the wall) and back to a pool-accepted
 share, without a Linux reboot. Two earlier runs stopped at cycles 4 and 13. Both defects are fixed here: a stop request mistaken
 for a crash, and a latched regulator communication flag treated as a power fault. The write-and-verify bus repair has been
-exercised only by `test_pmbus.c`, not by a real collision. `restart` has not been run on the miner.
+shown only by `test_pmbus.c`. Repeats are not logged during cycles, so it is unknown whether it acted on the miner. `restart` has not been run on the miner.
 
 ## Limits
 
