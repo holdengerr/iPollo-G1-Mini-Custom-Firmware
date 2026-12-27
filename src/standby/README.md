@@ -1,7 +1,8 @@
 # Standby and regulator control
 
 `g1power stop | start | restart | status` stops ASIC compute, enters low-power standby and resumes mining without a
-Linux reboot. Everything runs on the miner. It needs the installed 1.2.1-test5 system and either known G22 application
+Linux reboot. A guard service supervises mining, and `/cgi-bin/g1-power` offers the same commands to a web page
+([API](../../docs/developer/power-api.md)). Everything runs on the miner. It needs the installed 1.2.1-test5 system and either known G22 application
 (app code CRC `ffbefa6b` or `6028d0e0`), because the hold writes RAM addresses that belong to those builds. Physically
 tested only with `ffbefa6b`.
 
@@ -19,22 +20,34 @@ A supervisor process restores the G22, the core voltage and 100 % fans if the st
 - `pmbus.c` reads and writes the regulator through the G22 port. It checks every ACK, both lines and the checksum.
 - `g1ctl` has the single steps: `status`, `hold`, `monitor`, `regulator`, `core`, `core-up`, `fan`, `plan`, `standby`.
 - `g1cycle N` repeats stop, standby, start and first accepted share.
-- Build with `CC=<arm musl gcc> ./build.sh`. Paths default to `/tmp`; set `G1CTL` to use another location.
+- `g1ctl guard` runs as a service. It raises the fans and asks for a stop if compute runs without a miner, a fan or its reader fails,
+  the miner hangs, or the G22 sensor code nears its trip. It never lowers cooling or starts mining.
+- Regulator retries, partial failures and recoveries are logged as they happen and counted in `/tmp/g1-bus.json`.
+
+## Build and install
+
+`CC=<arm musl gcc> ./build.sh`, then `package/make.sh`. Copy `g1power.tar` to the miner, unpack it and run `sh install.sh install`.
+It adds five files and changes none. `sh install.sh remove` undoes it. `g1power startup standby` makes the miner power on into standby.
+`test_g1power.sh` runs the control flow and the API with stand-ins on a Linux computer.
 
 ## Tested
 
 20 consecutive cycles on one miner, each from live mining to standby (about 10 W at the wall) and back to a pool-accepted
 share, without a Linux reboot. Two earlier runs stopped at cycles 4 and 13. Both defects are fixed here: a stop request mistaken
 for a crash, and a latched regulator communication flag treated as a power fault. The write-and-verify bus repair has been
-shown only by `test_pmbus.c`. Repeated line writes and voltage writes were not logged during the cycles, so it is unknown whether any occurred. `restart` has not been run on the miner.
+shown only by `test_pmbus.c`. Repeated line writes and voltage writes were not logged during the cycles, so it is unknown whether any occurred. 
+
+With the installed package: `restart` once, 48 s to an accepted share. With the mining service stopped on purpose, the guard
+held the ASIC 63 s later and reached standby unaided. The fan, hung-miner and temperature stops have not been provoked on the miner, and
+a power-on with `startup standby` has not been tried.
 
 ## Limits
 
 - STATUS_WORD bit 1 (communication error) is reported but does not block a start. It stays set until cleared, and this code
   does not clear it. Every other status bit is a fault.
 
-- Not part of any release image and not started at boot. A reboot returns to normal mining.
-- There is no temperature reading while the G22 is in reset.
+- Not part of any release image.
+- While the G22 is in reset the only temperature is the Linux chip's own sensor. Above 75 °C the fans go to 100 %.
 - The core target never goes below 850 mV. The undervoltage trip is 800 mV and would latch the output off, and the
   regulator is reachable only through the G22. The trip setting is not changed.
 - 0 % fan duty uses the driver's disable call. A duty value of 0 leaves the pin at whatever level it had.

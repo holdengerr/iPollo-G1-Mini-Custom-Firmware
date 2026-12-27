@@ -10,8 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -110,7 +113,37 @@ static bool uart_unowned(void)
 static bool port_get(void *c, uint32_t *v) { (void)c; return rd(PORT, v); }
 static bool port_put(void *c, uint32_t v) { (void)c; return wr1(PORT, v); }
 static struct port port = { port_get, port_put, 0, 0, 0 };
-static unsigned long bus_retries;
+
+/* Every bus event is printed when it happens and counted. Totals for this Linux boot are in /tmp/g1-bus.json. */
+#define BUS_FILE "/tmp/g1-bus.json"
+#define BUS_FORMAT "{\"transactions\":%lu,\"read_retries\":%lu,\"write_retries\":%lu,\"restore_retries\":%lu,\"line_repeats\":%lu,\"recovered\":%lu,\"failed\":%lu}\n"
+static struct bus_count { unsigned long txn, read_retry, write_retry, restore_retry, line_repeat, recovered, failed; } bc;
+static void bus_save(void)                       /* call with the lock held */
+{
+    struct bus_count t = { 0 };
+    if (!bc.txn) return;
+    printf("bus session " BUS_FORMAT, bc.txn, bc.read_retry, bc.write_retry, bc.restore_retry, bc.line_repeat, bc.recovered, bc.failed);
+    FILE *f = fopen(BUS_FILE, "r");
+    if (f) {
+        if (fscanf(f, BUS_FORMAT, &t.txn, &t.read_retry, &t.write_retry, &t.restore_retry, &t.line_repeat, &t.recovered, &t.failed) != 7)
+            memset(&t, 0, sizeof t);
+        fclose(f);
+    }
+    if ((f = fopen(BUS_FILE ".tmp", "w"))) {
+        fprintf(f, BUS_FORMAT, t.txn + bc.txn, t.read_retry + bc.read_retry, t.write_retry + bc.write_retry,
+                t.restore_retry + bc.restore_retry, t.line_repeat + bc.line_repeat, t.recovered + bc.recovered, t.failed + bc.failed);
+        if (!fclose(f)) rename(BUS_FILE ".tmp", BUS_FILE);
+    }
+    memset(&bc, 0, sizeof bc);
+    fflush(stdout);
+}
+static void bus_note(const char *kind, uint8_t cmd, unsigned long before)    /* one finished transaction */
+{
+    bc.txn++;
+    if (port.repeats == before) return;
+    bc.line_repeat += port.repeats - before;
+    printf("bus event=line_repeat kind=%s cmd=%02x count=%lu up=%.2f\n", kind, cmd, port.repeats - before, now());
+}
 
 static bool regulator_own(void)
 {
@@ -130,7 +163,9 @@ static bool regulator_own(void)
 static enum pm_result word_once(uint8_t cmd, unsigned n, uint32_t *v)
 {
     uint8_t b[4] = { 0 };
+    const unsigned long before = port.repeats;
     const enum pm_result r = n == 4 ? pm_block(&port, 0xc0, cmd, b, 4) : pm_read(&port, 0xc0, cmd, b, n);
+    bus_note("read", cmd, before);
     *v = b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
     return r;
 }
@@ -138,22 +173,42 @@ static enum pm_result word_once(uint8_t cmd, unsigned n, uint32_t *v)
 static enum pm_result word(uint8_t cmd, unsigned n, uint32_t *v)
 {
     enum pm_result r = word_once(cmd, n, v);
-    for (int i = 0; r != PM_OK && i < 3; i++) {
-        printf("bus retry cmd=%02x result=%s up=%.2f\n", cmd, pm_name(r), now());
-        bus_retries++;
+    int i = 0;
+    for (; r != PM_OK && i < 3; i++) {
+        printf("bus event=retry kind=read cmd=%02x result=%s try=%d up=%.2f\n", cmd, pm_name(r), i + 1, now());
+        bc.read_retry++;
         usleep(50000);
         pm_open(&port);
         r = word_once(cmd, n, v);
     }
+    if (i) printf("bus event=%s kind=read cmd=%02x tries=%d up=%.2f\n", r == PM_OK ? "recovered" : "failed", cmd, i + 1, now());
+    if (i) (*(r == PM_OK ? &bc.recovered : &bc.failed))++;
+    return r;
+}
+static enum pm_result put_reg(uint8_t cmd, const uint8_t *d, unsigned n)
+{
+    const unsigned long before = port.repeats;
+    const enum pm_result r = pm_write(&port, 0xc0, cmd, d, n);
+    bus_note("write", cmd, before);
     return r;
 }
 static bool page(uint8_t n)
 {
     uint32_t v;
-    enum pm_result r = pm_write(&port, 0xc0, 0x00, &n, 1);
-    if (r == PM_OK) r = word(0x00, 1, &v);
-    if (r == PM_OK && v == n) return true;
-    printf("page=%u failed result=%s\n", n, pm_name(r));
+    for (int i = 0; i < 3; i++) {
+        enum pm_result r = put_reg(0x00, &n, 1);
+        const enum pm_result q = word(0x00, 1, &v);
+        if (q == PM_OK && v == n) {                  /* the readback decides, not the write's own result */
+            if (i || r != PM_OK) { printf("bus event=recovered kind=write cmd=00 tries=%d up=%.2f\n", i + 1, now()); bc.recovered++; }
+            return true;
+        }
+        printf("bus event=retry kind=write cmd=00 result=%s read=%s try=%d up=%.2f\n", pm_name(r), pm_name(q), i + 1, now());
+        bc.write_retry++;
+        usleep(50000);
+        pm_open(&port);
+    }
+    printf("bus event=failed kind=write cmd=00 up=%.2f\n", now());
+    bc.failed++;
     return false;
 }
 static const struct reg { uint8_t cmd, n; const char *name; } global[] = {
@@ -203,6 +258,7 @@ static int code(unsigned bcd) { return (int)((bcd >> 12 & 15) * 1000 + (bcd >> 8
  * Nothing is stored in the regulator. An undervoltage trip would latch the output off, so the limit is read first. */
 enum { CORE_MV = 1060, CORE_MIN = 600,
        CML = 0x0002 };   /* latched by any interrupted bus transaction. Says nothing about power, so it is reported, not fatal */
+static int soc_temp(void);
 static enum pm_result core_set(unsigned mv)
 {
     const uint8_t b[2] = { (uint8_t)mv, (uint8_t)(mv >> 8) };
@@ -211,12 +267,19 @@ static enum pm_result core_set(unsigned mv)
     if (r != PM_OK) return r;
     if (v != 1 || mv < CORE_MIN || mv > CORE_MV) return PM_LENGTH;
     for (int i = 0; i < 3; i++) {                /* same page, same target: safe to repeat */
-        r = pm_write(&port, 0xc0, 0x21, b, 2);
-        if (r != PM_OK) { bus_retries++; usleep(50000); pm_open(&port); }
+        r = put_reg(0x21, b, 2);
+        if (r != PM_OK) { usleep(50000); pm_open(&port); }
         const enum pm_result q = word(0x21, 2, &v);
         if (q != PM_OK) return q;
-        if (v == mv) return PM_OK;
+        if (v == mv) {
+            if (i || r != PM_OK) { printf("bus event=recovered kind=write cmd=21 first=%s tries=%d up=%.2f\n", pm_name(r), i + 1, now()); bc.recovered++; }
+            return PM_OK;
+        }
+        printf("bus event=retry kind=write cmd=21 result=%s target=%u read=%u try=%d up=%.2f\n", pm_name(r), mv, v, i + 1, now());
+        bc.write_retry++;
     }
+    printf("bus event=failed kind=write cmd=21 target=%u up=%.2f\n", mv, now());
+    bc.failed++;
     return r == PM_OK ? PM_NACK_DATA : r;
 }
 static bool core_check(unsigned mv, const char *tag)
@@ -230,8 +293,8 @@ static bool core_check(unsigned mv, const char *tag)
                       rd(STATUS_WORD, &first) && rd(0x40000108, &clock);
     const bool alive = link && t1 - t0 >= 150 && t1 - t0 <= 400;
     ok = ok && alive && a == HELD && b == HELD && !(status & 0xffff & ~CML) && abs((int)vout - (int)mv) <= 15;
-    printf("core %s up=%.2f target=%u vout=%u iout_dA=%u pout_W=%u status=%04x vr_C=%u ticks=%u gates=%x/%x sensor1=%d ok=%d\n",
-           tag, now(), mv, vout, iout, pout, status, temp, t1 - t0, a, b, code(first & 0xffff), ok);
+    printf("core %s up=%.2f target=%u vout=%u iout_dA=%u pout_W=%u status=%04x vr_C=%u ticks=%u gates=%x/%x sensor1=%d soc_C=%d ok=%d\n",
+           tag, now(), mv, vout, iout, pout, status, temp, t1 - t0, a, b, code(first & 0xffff), soc_temp(), ok);
     fflush(stdout);
     return ok;
 }
@@ -243,7 +306,8 @@ static bool core_restore(unsigned from)
         while (mv < CORE_MV && r == PM_OK) { mv = mv + 50 < CORE_MV ? mv + 50 : CORE_MV; r = core_set(mv); usleep(20000); }
         if (r == PM_OK) r = core_set(CORE_MV);
         if (r == PM_OK) return true;
-        printf("restore retry result=%s\n", pm_name(r));
+        printf("bus event=retry kind=restore result=%s try=%d up=%.2f\n", pm_name(r), tries + 1, now());
+        bc.restore_retry++;
         pm_open(&port); page(1);
         usleep(100000);
     }
@@ -274,19 +338,76 @@ static int core_down(unsigned floor, unsigned step, unsigned seconds, bool stay)
     return ok && back && good ? 0 : 1;
 }
 
-/* ---- monitor ---- */
-static uint16_t crc16(const uint8_t *p, int n)
-{
-    uint16_t c = 0;
-    while (n--) { c ^= (uint16_t)(*p++ << 8); for (int i = 0; i < 8; i++) c = (uint16_t)(c & 0x8000 ? c << 1 ^ 0x1021 : c << 1); }
-    return c;
-}
 static void first_line(const char *path, char *out, size_t n)
 {
     FILE *f = fopen(path, "r");
     if (!f || !fgets(out, (int)n, f)) snprintf(out, n, "-");
     if (f) fclose(f);
     out[strcspn(out, "\n")] = 0;
+}
+
+/* ---- Linux board temperature: the H3's own sensor, in degrees C ----
+ * Setup and conversion follow Linux drivers/thermal/sun8i_thermal.c (sun8i_h3_ths). The factory trim is not applied,
+ * so allow a few degrees of offset. The installed kernel has no driver for it, so nothing else uses these registers. */
+static int soc_temp(void)                        /* degrees C, or -1 */
+{
+    static volatile uint32_t *ccu, *ths;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        const int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+        if (fd < 0) return -1;
+        void *a = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0x01c20000), *b = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0x01c25000);
+        close(fd);
+        if (a == MAP_FAILED || b == MAP_FAILED) return -1;
+        ccu = a; ths = b;
+        if (!(ccu[0x68 / 4] & 1u << 8) || !(ccu[0x2d0 / 4] & 1u << 8) || !(ths[0x40 / 4] & 1)) {
+            ccu[0x2d0 / 4] |= 1u << 8;           /* reset off, bus clock on, 24 MHz module clock */
+            ccu[0x68 / 4] |= 1u << 8;
+            ccu[0x74 / 4] = 1u << 31;
+            ths[0x70 / 4] = 1u << 2 | 1;         /* average of 4 */
+            ths[0x44 / 4] = 365u << 12;          /* 0.25 s period, no interrupts */
+            ths[0x00 / 4] = 479;
+            ths[0x40 / 4] = 479u << 16 | 1;
+            usleep(1200000);
+        }
+    }
+    if (!ths) return -1;
+    const int raw = ths[0x80 / 4] & 0xfff, t = (217000 - raw * 1211 / 10) / 1000;
+    return raw && t > -20 && t < 130 ? t : -1;
+}
+
+/* ---- things that must keep changing ---- */
+struct pulse { long stamp; double seen; };
+static double quiet(struct pulse *p, const char *path)      /* seconds since the file last changed, by our own clock */
+{
+    struct stat st;
+    const long stamp = stat(path, &st) ? -1 : (long)st.st_mtime;
+    if (!p->seen || (stamp != p->stamp && stamp != -1)) { p->stamp = stamp; p->seen = now(); }
+    return now() - p->seen;
+}
+#define TACH "/tmp/custom-fan-rpm.txt"
+enum { FAN_LOW = 900 };                          /* the slowest reading seen at the floor is 1300 */
+static bool tach(struct pulse *p, int r[4])      /* true when fresh and all four turn */
+{
+    char line[96];
+    long stamp;
+    memset(r, 0, 4 * sizeof *r);
+    first_line(TACH, line, sizeof line);
+    return sscanf(line, "%ld %d %d %d %d", &stamp, r, r + 1, r + 2, r + 3) == 5 && quiet(p, TACH) < 15 &&
+           r[0] >= FAN_LOW && r[1] >= FAN_LOW && r[2] >= FAN_LOW && r[3] >= FAN_LOW;
+}
+static void tach_start(void)
+{
+    if (system("pidof custom-fantach >/dev/null || /usr/bin/custom-fantach </dev/null >/dev/null 2>&1 &")) puts("tach reader not started");
+}
+
+/* ---- monitor ---- */
+static uint16_t crc16(const uint8_t *p, int n)
+{
+    uint16_t c = 0;
+    while (n--) { c ^= (uint16_t)(*p++ << 8); for (int i = 0; i < 8; i++) c = (uint16_t)(c & 0x8000 ? c << 1 ^ 0x1021 : c << 1); }
+    return c;
 }
 /* Logs one row per second. Holds compute again if anything releases it, and counts that. */
 static int monitor(int seconds, bool keep_held)
@@ -449,6 +570,7 @@ static bool reset_low(void)
  * MINING is owned by the mining service. This process owns every other state, and the fans, until SIGTERM.
  * A parent watches it: if it dies or stalls, the parent restores the rail and full cooling. */
 struct standby { unsigned floor_mv; int cool, limit, fans, deep; };
+enum { SOC_HOT = 75 };                           /* degrees C on the Linux board: full fans until standby ends */
 static bool core_up(void)
 {
     uint32_t v = 0;
@@ -456,10 +578,63 @@ static bool core_up(void)
     bool ok = regulator_own() && pm_open(&port) == PM_OK && page(1) && word(0x21, 2, &v) == PM_OK;
     printf("core command_found=%u\n", v);
     ok = ok && v >= CORE_MIN && v <= CORE_MV && core_restore(v) && (sleep(1), core_check(CORE_MV, "restored"));
+    bus_save();
     drop();
     return ok;
 }
+#ifdef RAIL_TEST
+/* ---- attended rail switch-off. Not in the installed build. See docs of the experiment before use. ----
+ * The regulator ships with ON_OFF_CONFIG 16h: the enable pin alone decides and OPERATION is ignored. 1Eh needs both.
+ * OPERATION is set to On for both outputs before that change, so neither output should move. Nothing is stored:
+ * removing 12 V restores 16h. If the G22 needs the rail that goes off, the bus is lost and only that recovers. */
+static bool reg1(uint8_t cmd, uint8_t want)
+{
+    uint32_t v = 0;
+    const enum pm_result r = put_reg(cmd, &want, 1), q = word(cmd, 1, &v);
+    printf("set cmd=%02x want=%02x write=%s read=%s value=%02x up=%.2f\n", cmd, want, pm_name(r), pm_name(q), v, now());
+    fflush(stdout);
+    return q == PM_OK && v == want;
+}
+static bool rail_look(const char *tag, uint8_t p, uint32_t *mv)       /* false when the G22 or the bus is gone */
+{
+    uint32_t t0 = 0, t1 = 0, amps = 0, status = 0;
+    const bool live = rd(TICKS, &t0) && (usleep(50000), rd(TICKS, &t1)) && t1 != t0;
+    const bool bus_ok = live && page(p) && word(0x8b, 2, mv) == PM_OK && word(0x8c, 2, &amps) == PM_OK && word(0x79, 2, &status) == PM_OK;
+    printf("rail %s page=%u up=%.2f g22=%d bus=%d vout=%u iout_dA=%u status=%04x\n", tag, p, now(), live, bus_ok, *mv, amps, status);
+    fflush(stdout);
+    return bus_ok;
+}
+static bool near(uint32_t a, unsigned b) { return abs((int)a - (int)b) <= 25; }
+static int rail_test(uint8_t p, int seconds)
+{
+    const unsigned target[2] = { 1480, CORE_MV };
+    uint32_t v = 0, a = 0, b = 0, cfg = 0, prot = 0;
+    if (!regulator_own() || pm_open(&port) != PM_OK) return 1;
+    if (word(0x02, 1, &cfg) != PM_OK || cfg != 0x16 || word(0x10, 1, &prot) != PM_OK || prot) { puts("refused: unexpected configuration"); return 1; }
+    if (!rail_look("before", 0, &a) || !rail_look("before", 1, &b) || !near(a, target[0]) || !near(b, target[1])) { puts("refused: rails not at baseline"); return 1; }
+    bool ok = page(0) && reg1(0x01, 0x80) && page(1) && reg1(0x01, 0x80);
+    ok = ok && reg1(0x02, 0x1e) && rail_look("armed", 0, &a) && rail_look("armed", 1, &b) && near(a, target[0]) && near(b, target[1]);
+    if (ok && seconds) {
+        ok = page(p) && reg1(0x01, 0x40);             /* timed soft off */
+        const double end = now() + seconds;
+        bool live = true;
+        while (live && !stopping && now() < end) { live = rail_look("off", p, &v); usleep(150000); }
+        if (!live) for (int i = 0; i < 20 && !(live = rail_look("lost?", p, &v)); i++) usleep(500000);
+        if (!live) { puts("result=G22_LOST remove 12 V for 30 s to recover"); return 3; }
+        printf("rail reached=%u mV\n", v);
+        ok = page(p) && reg1(0x01, 0x80) && ok;
+        usleep(200000);
+    }
+    const bool back = rail_look("on", 0, &a) && rail_look("on", 1, &b) && near(a, target[0]) && near(b, target[1]);
+    /* Pin-only control first, then OPERATION back to the value found at the start of this work (00h). */
+    const bool original = reg1(0x02, 0x16) && page(0) && reg1(0x01, 0x00) && page(1) && reg1(0x01, 0x00) &&
+                          rail_look("after", 0, &a) && rail_look("after", 1, &b) && near(a, target[0]) && near(b, target[1]);
+    printf("result=%s armed_and_switched=%d back=%d original=%d\n", ok && back && original ? "PASS" : "FAIL", ok, back, original);
+    return ok && back && original ? 0 : 1;
+}
+#endif
 static const char *state_name = "STOPPING";
+static bool fan_fault;
 static double state_since;
 static void publish(const char *name, const struct state *s, int sensor, double age, int fans, unsigned mv, unsigned events, const char *note)
 {
@@ -471,10 +646,10 @@ static void publish(const char *name, const struct state *s, int sensor, double 
     FILE *f = fopen("/tmp/g1-power.json.tmp", "w");
     if (!f) return;
     fprintf(f, "{\"state\":\"%s\",\"uptime\":%.1f,\"state_seconds\":%.1f,\"clocks_held\":%s,\"g22_in_reset\":%s,\"progress\":%u,\"g22_ticks\":%u,"
-               "\"sensor_code\":%d,\"sensor_age\":%.1f,\"fan_permille\":%d,\"core_target_mv\":%u,\"events\":%u,\"note\":\"%s\"}\n",
+               "\"sensor_code\":%d,\"sensor_age\":%.1f,\"soc_c\":%d,\"fan_fault\":%s,\"fan_permille\":%d,\"core_target_mv\":%u,\"events\":%u,\"note\":\"%s\"}\n",
             name, now(), now() - state_since, !s->ok ? "null" : s->a == HELD && s->b == HELD ? "true" : "false",
             reset_low() ? "true" : "false", s->progress, s->ticks,
-            sensor, age, fans, mv, events, note);
+            sensor, age, soc_temp(), fan_fault ? "true" : "false", fans, mv, events, note);
     if (!fclose(f)) rename("/tmp/g1-power.json.tmp", "/tmp/g1-power.json");
 }
 static bool fans_all(int permille)
@@ -483,8 +658,19 @@ static bool fans_all(int permille)
     for (int i = 1; i <= 4; i++) bad |= fan(i, permille);
     return !bad;
 }
+/* Ten bad readings in a row (20 s) means a fan or its reader has failed. The answer is full fans for the rest of this standby. */
+static bool fans_bad(struct pulse *p, int r[4])
+{
+    static int bad;
+    if (tach(p, r)) { bad = 0; return false; }
+    if (++bad == 5) tach_start();
+    if (bad == 10) printf("event=fan_fault tach=%d/%d/%d/%d quiet=%.0f up=%.2f\n", r[0], r[1], r[2], r[3], quiet(p, TACH), now());
+    return bad >= 10;
+}
 static int standby_child(struct standby c, int beat)
 {
+    struct pulse spin = { 0 };
+    int r[4];
     struct state s = { 0 };
     unsigned events = 0, mv = CORE_MV;
     int fans = 1000, sensor = 0;
@@ -499,6 +685,7 @@ static int standby_child(struct standby c, int beat)
     if (c.floor_mv < CORE_MV) {
         take();
         const int r = core_down(c.floor_mv, 20, 1, true);
+        bus_save();
         drop();
         if (r) return 1;
         mv = c.floor_mv;
@@ -520,6 +707,10 @@ static int standby_child(struct standby c, int beat)
             printf("event=released gates=%x/%x governor=%u watchdog=%u up=%.2f\n", s.a, s.b, s.governor, s.watchdog, now());
             if (++events > 3 || !fans_all(1000) || !hold()) return 1;
             fans = 1000; rested = 0;
+        }
+        if (!fan_fault && fans_bad(&spin, r)) {
+            if (!fans_all(1000)) return 1;
+            fan_fault = true; fans = 1000; c.fans = 1000; events++;
         }
         if (sensor > c.limit && fans != 1000) {
             if (!fans_all(1000)) return 1;
@@ -544,16 +735,122 @@ static int standby_child(struct standby c, int beat)
     if (!f || fputs("0", f) < 0 || fclose(f)) return 1;
     const struct state none = { 0 };
     while (!stopping) {
-        char tach[96];
-        long stamp = 0; int r[4] = { 0 };
-        first_line("/tmp/custom-fan-rpm.txt", tach, sizeof tach);
-        sscanf(tach, "%ld %d %d %d %d", &stamp, r, r + 1, r + 2, r + 3);
         if (!reset_low()) { puts("fault=reset_released_by_another_process"); return 1; }
+        const bool bad = fans_bad(&spin, r);
+        const int soc = soc_temp();
+        if ((bad && !fan_fault) || (soc >= SOC_HOT && fans != 1000)) {
+            printf("event=full_cooling soc_c=%d fan_fault=%d up=%.2f\n", soc, bad, now());
+            if (!fans_all(1000)) return 1;
+            fans = 1000; events++;
+            fan_fault = fan_fault || bad;
+        }
         char note[80];
-        snprintf(note, sizeof note, "G22 in reset. tach %d %d %d %d age %ld", r[0], r[1], r[2], r[3], (long)time(0) - stamp);
+        snprintf(note, sizeof note, "G22 in reset. tach %d %d %d %d age %.0f", r[0], r[1], r[2], r[3], quiet(&spin, TACH));
         publish("STANDBY", &none, sensor, now() - seen, fans, mv, events, note);
         if (write(beat, "", 1) != 1) return 1;
         for (int i = 0; i < 20 && !stopping; i++) usleep(100000);
+    }
+    return 0;
+}
+static bool reload(void)
+{
+    bool ok = false;
+    for (int i = 0; i < 3 && !ok; i++) { ok = system(LOADER) == 0; printf("g22 reload=%d up=%.2f\n", ok, now()); }
+    return ok && known_app() && hold();
+}
+
+/* ---- guard: independent supervision while a miner runs ----
+ * It never lowers cooling and never starts mining. It asks g1power for a stop, which ends in a verified hold.
+ * Uses only sources on the miner. Quiet while g1power works or standby has its own supervisor. */
+static bool alive(const char *pidfile)
+{
+    char b[16];
+    first_line(pidfile, b, sizeof b);
+    const int pid = atoi(b);
+    return pid > 1 && !kill(pid, 0);
+}
+static bool uart_open(void)
+{
+    DIR *d = opendir("/proc"), *q;
+    struct dirent *e, *g;
+    bool hit = false;
+    while (d && !hit && (e = readdir(d))) {
+        char p[300], t[64];
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        snprintf(p, sizeof p, "/proc/%.12s/fd", e->d_name);
+        if (!(q = opendir(p))) continue;
+        while (!hit && (g = readdir(q))) {
+            snprintf(p, sizeof p, "/proc/%.12s/fd/%.12s", e->d_name, g->d_name);
+            const ssize_t n = readlink(p, t, sizeof t - 1);
+            if (n > 0) { t[n] = 0; hit = !strcmp(t, "/dev/ttyS1"); }
+        }
+        closedir(q);
+    }
+    if (d) closedir(d);
+    return hit;
+}
+struct since { double at; };
+static double held_for(struct since *s, bool on) { if (!on) s->at = 0; else if (!s->at) s->at = now(); return on ? now() - s->at : -1; }
+enum { CODE_FULL = 1850, CODE_STOP = 1930 };     /* mining reads 1680 to 1690. The G22's own trip is 1951 */
+static int guard(const char *power)
+{
+    struct pulse spin = { 0 }, stats = { 0 };
+    struct since orphan = { 0 }, fans = { 0 }, hung = { 0 }, hot = { 0 }, blind = { 0 }, lost = { 0 };
+    bool full = false;
+    const char *stopped = "";
+    char command[160];
+    snprintf(command, sizeof command, "%s stop guard >/dev/null 2>&1", power);
+    puts("guard started"); fflush(stdout);
+    while (!stopping) {
+        for (int i = 0; i < 50 && !stopping; i++) usleep(100000);
+        const char *mode = "watching";
+        int r[4] = { 0 }, sensor = 0;
+        if (alive("/tmp/g1-power.busy") || alive("/tmp/g1-power.pid")) {
+            memset(&orphan, 0, sizeof orphan); fans = hung = hot = blind = orphan; full = false;
+            spin.seen = stats.seen = 0;
+            mode = "standby_owned";
+        } else {
+            const bool mining = uart_open(), reset = reset_low();
+            const bool loading = !system("pidof custom-mcu-loader >/dev/null");     /* the loader does not take the lock */
+            uint32_t a = 0, b = 0, w = 0;
+            bool ok = false;
+            if (!reset && !loading) {            /* clock gates and status word only: no ASIC work registers */
+                take();
+                ok = rd(GATE_A, &a) && rd(GATE_B, &b) && rd(STATUS_WORD, &w);
+                drop();
+                if (ok) sensor = code(w & 0xffff);
+            }
+            const bool running = ok && (a != HELD || b != HELD);     /* clocks released, whatever the ASIC does with them */
+            const double t_orphan = held_for(&orphan, running && !mining),
+                         t_fans = held_for(&fans, mining && !tach(&spin, r)),
+                         t_hung = held_for(&hung, mining && !access("/tmp/custom-miner-stats.json", F_OK) && quiet(&stats, "/tmp/custom-miner-stats.json") > 180),
+                         t_hot = held_for(&hot, sensor >= CODE_FULL), t_blind = held_for(&blind, mining && !ok && !loading);
+            const char *why = "";
+            const bool need = held_for(&lost, reset) >= 60 || t_fans >= 30 || t_hung >= 0 || t_hot >= 0 || t_blind >= 120 || t_orphan >= 30;
+            if (need && !full) printf("event=full_cooling fans=%.0f hung=%.0f hot=%.0f blind=%.0f orphan=%.0f sensor=%d tach=%d/%d/%d/%d up=%.2f\n",
+                                      t_fans, t_hung, t_hot, t_blind, t_orphan, sensor, r[0], r[1], r[2], r[3], now());
+            if (need) fans_all(1000);            /* repeated, because the miner may set its own value again */
+            full = need;
+            if (t_orphan >= 60) why = "compute_without_miner";
+            else if (t_fans >= 120) why = "fan_failure";
+            else if (t_hung >= 420) why = "miner_hung";
+            else if (sensor >= CODE_STOP && t_hot >= 10) why = "too_hot";
+            if (*why) {
+                stopped = why;
+                printf("event=stop reason=%s up=%.2f\n", why, now()); fflush(stdout);
+                const int bad = system(command);
+                printf("event=stop_done rc=%d up=%.2f\n", bad, now());
+                memset(&orphan, 0, sizeof orphan); fans = hung = hot = blind = orphan;
+            }
+            mode = reset ? "g22_in_reset_unowned" : mining ? "mining" : running ? "compute_without_miner" : "idle";
+        }
+        FILE *f = fopen("/tmp/g1-guard.json.tmp", "w");
+        if (f) {
+            fprintf(f, "{\"mode\":\"%s\",\"uptime\":%.0f,\"full_cooling\":%s,\"last_stop\":\"%s\",\"sensor_code\":%d,\"soc_c\":%d,\"tach\":[%d,%d,%d,%d]}\n",
+                    mode, now(), full ? "true" : "false", stopped, sensor, soc_temp(), r[0], r[1], r[2], r[3]);
+            if (!fclose(f)) rename("/tmp/g1-guard.json.tmp", "/tmp/g1-guard.json");
+        }
+        fflush(stdout);
     }
     return 0;
 }
@@ -576,11 +873,7 @@ static int standby(struct standby c)
     /* The child returns 0 only after a stop request, which can reach it before it reaches this process. */
     const bool wanted = stopping || (WIFEXITED(status) && WEXITSTATUS(status) == 0), cool = fans_all(1000);
     bool rail = true;
-    if (reset_low()) {
-        rail = false;
-        for (int i = 0; i < 3 && !rail; i++) { rail = system(LOADER) == 0; printf("g22 reload=%d up=%.2f\n", rail, now()); }
-        if (rail) rail = hold();
-    }
+    if (reset_low()) rail = reload();
     if (rail && c.floor_mv < CORE_MV) rail = core_up();
     const struct state s = look();
     publish(wanted && cool && rail ? "STARTING" : "FAULT", &s, 0, 0, 1000, rail ? CORE_MV : 0, 0, wanted ? "" : "standby process ended by itself");
@@ -598,7 +891,14 @@ int main(int argc, char **argv)
         for (int i = n ? n : 1; i <= (n ? n : 4); i++) bad |= fan(i, d);
         return bad;
     }
+    if (!strcmp(cmd, "temp")) { const int t = soc_temp(); printf("soc_c=%d\n", t); return t < 0; }
     if (!link_open()) { perror("i2c-0"); return 1; }
+    if (!strcmp(cmd, "guard") && argc == 3) return guard(argv[2]);
+    if (!strcmp(cmd, "known")) return known_app() ? 0 : 1;
+    if (!strcmp(cmd, "load")) {                  /* G22 application from flash, then held */
+        if (!uart_unowned()) { fprintf(stderr, "UART is owned\n"); return 1; }
+        return reload() ? 0 : 1;
+    }
     if (!known_app()) return 1;
     if (!strcmp(cmd, "status")) { show("state", look()); sleep(1); show("state", look()); return 0; }
     if (!uart_unowned()) { fprintf(stderr, "mining service still owns the UART\n"); return 1; }
@@ -622,9 +922,21 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "core") && argc >= 5) {
         take();
         const int r = core_down((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]), argc > 5 && !strcmp(argv[5], "stay"));
+        bus_save();
         drop();
         return r;
     }
+#ifdef RAIL_TEST
+    if (!strcmp(cmd, "rail-test") && argc == 5 && !strcmp(argv[4], "attended")) {    /* 0 = DDR, 1 = core; 0 seconds only arms and disarms */
+        const int p = atoi(argv[2]), seconds = atoi(argv[3]);
+        if (p < 0 || p > 1 || seconds < 0 || seconds > 20 || !hold() || fan(1, 1000) | fan(2, 1000) | fan(3, 1000) | fan(4, 1000)) return 2;
+        take();
+        const int r = rail_test((uint8_t)p, seconds);
+        bus_save();
+        drop();
+        return r;
+    }
+#endif
     if (!strcmp(cmd, "bus-test") && argc == 3) {     /* reads, and PAGE 1 writes, which leave the usual page selected */
         const double end = now() + atoi(argv[2]);
         unsigned long n = 0, bad = 0;
@@ -638,7 +950,8 @@ int main(int argc, char **argv)
             n += 5; bad += !ok;
         }
         printf("cml after result=%s", pm_name(word(0x7e, 1, &v))); printf(" value=%02x\n", v);
-        printf("bus-test transactions=%lu bad_rounds=%lu retries=%lu line_writes=%lu repeated_writes=%lu\n", n, bad, bus_retries, writes, port.repeats);
+        printf("bus-test transactions=%lu bad_rounds=%lu retries=%lu line_writes=%lu repeated_writes=%lu\n", n, bad, bc.read_retry + bc.write_retry, writes, port.repeats);
+        bus_save();
         drop();
         return bad != 0;
     }
@@ -646,9 +959,10 @@ int main(int argc, char **argv)
         take();
         const int r = survey(argc > 2 && !strcmp(argv[2], "pages"));
         printf("regulator exit=%d writes=%lu write_errors=%lu\n", r, writes, write_errors);
+        bus_save();
         drop();
         return r;
     }
-    fprintf(stderr, "usage: g1ctl status | hold | monitor SECONDS [keep-held] | regulator [pages] | fan 0-4 PERMILLE | plan FILE MAX_CODE | core FLOOR STEP SECONDS [stay] | core-up | standby CORE_MV COOL_CODE LIMIT_CODE FAN_PERMILLE reset|hold\n");
+    fprintf(stderr, "usage: g1ctl status | temp | known | load | guard G1POWER | hold | monitor SECONDS [keep-held] | regulator [pages] | fan 0-4 PERMILLE | plan FILE MAX_CODE | core FLOOR STEP SECONDS [stay] | core-up | standby CORE_MV COOL_CODE LIMIT_CODE FAN_PERMILLE reset|hold\n");
     return 2;
 }
