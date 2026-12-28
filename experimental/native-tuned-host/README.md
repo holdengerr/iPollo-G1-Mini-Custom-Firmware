@@ -1,5 +1,13 @@
 # Native ARM mining with the installed tuned G22
 
+**Status: demonstrated in short attended runs. Experimental. Not in any release.**
+
+This is the current native ARM mining program. Use `r32`, the build that mined in session R36: 182 seconds, four accepted proofs for four different jobs, about 101 W. `r39` adds a private record of every job sent and has only been tested offline. The older builds below are kept so that their results can be reproduced.
+
+It mines with the G22 firmware already on the miner, which is derived from the factory image. The fully project-owned pair is [`custom-g22-r41`](../custom-g22-r41/README.md), which has never run.
+
+Session names and build names differ. R9 to R36 are sessions on the miner, and `r12` to `r39` select a build.
+
 These are the bounded R11B and R12 experiments. It replaces the Lua mining process while using the installed tuned G22 application and S29 power service. It does not install firmware, implement the G22 or replace electrical protection. Do not launch it as a standalone init service.
 
 ## Build and verify

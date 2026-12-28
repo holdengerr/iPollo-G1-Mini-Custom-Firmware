@@ -1,5 +1,14 @@
 # Installation
 
+## Before you start
+
+- **Everything on the miner's internal flash is replaced**, including settings. Write down your pool and network settings.
+- **Keep a way back.** Have a second SD card with an image that you know works on your miner. For the factory firmware, get the manufacturer's SD image before you start. This project cannot give it to you.
+- Check the download against `checksums.txt`. In PowerShell: `Get-FileHash G1M-1.2.1.img.gz`.
+- Do not cut the power while flashing.
+
+Read [Known limitations](known-limitations.md#remote-access) before connecting the miner to a shared network.
+
 ## Flashing
 
 1. Write the release image to an SD card.
@@ -23,7 +32,7 @@ Find the miner from your router or DHCP lease table, then open the dashboard in 
 
 1. Open the dashboard and confirm live stats are updating.
 2. Open the Admin page and log in with `admin` / `admin`.
-3. Change the password.
+3. Change the password. This changes only the web password. [SSH is separate](known-limitations.md#remote-access).
 4. Enter your own pool account/worker identity and save the pool settings.
 5. Confirm the miner is running on the safe profile.
 6. Confirm accepted shares increase.
@@ -36,3 +45,17 @@ If your unit uses optional mods or supported extra telemetry paths:
 - confirm debug UART readback updates if the mod is installed and enabled
 
 Neither path should be required for the miner to boot and mine.
+
+## Upgrade and downgrade
+
+Both use the same steps as a first installation, with the image you want.
+
+| From | To | Notes |
+|---|---|---|
+| Factory | 1.2.1 | Normal path |
+| 1.2.1 | 1.2.2-beta.1 | Only if 1.2.1 gets no mining replies. Flashing this image has not been tested on hardware |
+| 1.2.2-beta.1 | 1.2.1 | Same steps. Not tested on hardware |
+| Any | Factory | Use the manufacturer's SD image |
+| Any | `main` | There is no image. Do not copy single files from `main` onto a miner |
+
+Settings are not known to survive a change of version. Expect to enter them again.
