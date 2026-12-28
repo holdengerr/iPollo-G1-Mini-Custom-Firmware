@@ -107,7 +107,7 @@ Run at least two blocks in the order A B B A. The noise figures come from one Ju
 - Missing files give null. Damaged, cut-off or mixed-up files raise an error.
 - Without a `clocks` file, `profile_verified` stays null and the engine cannot promote.
 
-Tested on R9 to R36 sessions and on synthetic four-block runs. **R39 has not run yet**, so its own output is untested. The receipt and ledger audit is a separate check, still done by `analyze.py`.
+Tested on R9 to R36 sessions and on synthetic four-block runs. The `r39` build first ran on December 28 (session R44C). This importer's tests do not include that recording. The receipt and ledger audit is a separate check, still done by `analyze.py`.
 
 ## Telemetry contract
 

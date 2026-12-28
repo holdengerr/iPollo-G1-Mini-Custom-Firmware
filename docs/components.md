@@ -17,7 +17,7 @@ One row per part. If two folders look like the same thing, the one listed here i
 |---|---|---|---|
 | Lua mining program | [`src/miner/custom-grin-miner.lua`](../src/miner/custom-grin-miner.lua) | Stable in 1.2.1 | 8.4 h run. Changes since the beta are Offline |
 | Serial port choice and frame recovery | same file, [`custom-miner.init`](../src/openwrt/init/custom-miner.init) | Demonstrated | [1.2.2-beta.1](../releases/1.2.2-beta.1/release-notes.md). Port 0 only |
-| **Native ARM mining program** | [`experimental/native-tuned-host`](../experimental/native-tuned-host/README.md), builds `r32` and `r39` | Demonstrated (`r32`), Offline (`r39`) | [Native ARM results](https://github.com/holdengerr/iPollo-G1-Mini-Research/blob/main/docs/hardware/native-arm-delivery.md) |
+| **Native ARM mining program** | [`experimental/native-tuned-host`](../experimental/native-tuned-host/README.md), builds `r32` and `r39` | Demonstrated | [Native ARM results](https://github.com/holdengerr/iPollo-G1-Mini-Research/blob/main/docs/hardware/native-arm-delivery.md) |
 | Hybrid Lua host for custom G22 firmware | [`experimental/continuous-host`](../experimental/continuous-host/README.md) | Superseded | [One hour, 37 accepted shares](https://github.com/holdengerr/iPollo-G1-Mini-Research/blob/main/docs/reverse-engineering/one-hour-asic-work-result.md), after the factory startup |
 | ARM host for the custom G22 (R41) | [`experimental/custom-g22-r41`](../experimental/custom-g22-r41/README.md) | Offline, not commissioned | Never run on a miner |
 | Pool connection | inside each mining program | as its program | |
@@ -27,6 +27,7 @@ One row per part. If two folders look like the same thing, the one listed here i
 | Guard | [`src/standby/g1ctl.c`](../src/standby/g1ctl.c) | Demonstrated once | Only the "ASIC runs with no miner" stop has fired. It cannot act if Linux hangs |
 | Fan control | Lua program, [`custom-pwmctl.c`](../src/miner/native/custom-pwmctl.c), [`custom-fantach.c`](../src/miner/native/custom-fantach.c) | Stable | The shipped binaries were not built from this source |
 | Fans to maximum on a lost sensor | [pull request 64](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/pull/64) | In development | Needs a fault test on a miner |
+| Stop when remote supervision is lost | not published yet | In development | [One physical test](https://github.com/holdengerr/iPollo-G1-Mini-Research/blob/main/docs/hardware/native-arm-delivery.md#later-sessions). Needs working Linux |
 | Refuse to start on a wrong G22 image | [pull request 65](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/pull/65) | In development | Needs a start test on a miner |
 | Rail and controller telemetry | [`g1-railmon.c`](../src/miner/native/g1-railmon.c), [`custom-mcu-read.c`](../src/miner/native/custom-mcu-read.c) | Stable, optional | Some boards give no values |
 

@@ -23,7 +23,7 @@ DEMO = r"""
     "g1-rail-telemetry":{ok:false,error:"no_pmbus_values"}};
   window.fetch=async url=>{const key=Object.keys(answers).find(k=>String(url).includes(k));
     return new Response(JSON.stringify(key?answers[key]:{}),{status:key?200:404})};
-  try{localStorage.setItem("g1m-theme","THEME")}catch(e){}
+  try{localStorage.clear();localStorage.setItem("g1m-theme","THEME")}catch(e){}
   addEventListener("DOMContentLoaded",()=>{const b=document.createElement("div");b.textContent="DEMO DATA. NOT A MEASUREMENT";
     b.style.cssText="position:fixed;right:12px;bottom:12px;z-index:99;padding:8px 12px;background:#b45309;color:#fff;font:600 13px sans-serif;border-radius:6px";
     document.body.append(b)});
