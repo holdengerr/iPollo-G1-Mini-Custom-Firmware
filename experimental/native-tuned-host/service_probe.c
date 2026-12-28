@@ -58,16 +58,29 @@ int main(int argc,char **argv)
      * Neither a flat progress sample nor a window value diagnoses a stall. */
     uint64_t before=0, after=0;
     uint32_t first=0, graphs=0, window=0, progress=0, last=0;
+#ifdef RECOVERY_RUN
+    uint32_t total=0, recent=0, confirm=0;
+#endif
     if (!held) {
         before=monotonic_ms();
         first=get(0x3de4);
         graphs=get(0x41000040);
         window=get(0x41000044);
         progress=get(0x41000030);
+#ifdef RECOVERY_RUN
+        /* Stock RAM only. Preserve the entire recent word. A change
+         * across the two reads makes the intervening row ambiguous. */
+        total=get(0x6de0);
+        recent=get(0x6df0);
+        confirm=get(0x6de0);
+#endif
         last=get(0x3de4);
         after=monotonic_ms();
     }
     if (get(0x4f000200) != 0xffbefa6b || (held && (watchdog || governor))) return 3;
+#ifdef RECOVERY_RUN
+    if (!held && (after<before || after-before>20)) return 4;
+#endif
     unsigned code = 0;
     for (int i=12; i>=0; i-=4) {
         unsigned digit = (word >> i) & 15;
@@ -78,6 +91,9 @@ int main(int argc,char **argv)
     if (!held)
         printf(" %" PRIu64 " %u %u %u %u %u %" PRIu64,
                before,first,graphs,window,progress,last,after);
+#ifdef RECOVERY_RUN
+    if (!held) printf(" %u %u %u",total,recent,confirm);
+#endif
     putchar('\n');
     return 0;
 }

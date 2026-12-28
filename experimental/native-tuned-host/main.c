@@ -195,7 +195,9 @@ static bool receive_frames(void) {
 /* The operator writes its original /proc/uptime entry second into the
  * fresh private staging directory. Never extend the external 257 s cap. */
 static bool fits_window(void) {
-#ifdef REPLACE_RUN
+#ifdef RECOVERY_RUN
+    FILE *f=fopen("/tmp/g1-native-recovery/entry","re");
+#elif defined(REPLACE_RUN)
     FILE *f=fopen("/tmp/g1-native-replace/entry","re");
 #elif defined(PHASE_RUN)
     FILE *f=fopen("/tmp/g1-native-phase/entry","re");
