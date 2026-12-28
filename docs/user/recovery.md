@@ -1,5 +1,8 @@
 # Recovery
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+
 ## Web recovery
 
 Use the Admin page:
@@ -7,6 +10,8 @@ Use the Admin page:
 - `Restore Safe Profile + Restart`
 
 ## Manual fallback
+
+Reflashing 1.2.0, 1.2.1 or 1.2.2-beta.1 brings back the problems in the [security notice](../../SECURITY.md). Keep the miner isolated while you recover it and afterwards.
 
 If the web UI is unavailable:
 

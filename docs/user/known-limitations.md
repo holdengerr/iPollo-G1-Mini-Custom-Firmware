@@ -1,19 +1,19 @@
 # Known limitations
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+
 ## Remote access
 
-This applies to 1.2.0, 1.2.1 and 1.2.2-beta.1.
+This applies to 1.2.0, 1.2.1 and 1.2.2-beta.1. The [security notice](../../SECURITY.md) says what to do.
 
-- The SSH `root` account has the password `admin`. The password change on the admin page affects **only the web page**.
-- A developer SSH key is installed for `root`.
-- The web page uses plain HTTP.
+- A diagnostic function in the web interface does not ask for a login.
+- Several accounts with full rights have a default password, and SSH accepts it. There is also an extra vendor account.
+- A developer SSH key is installed.
+- The dashboard password and the SSH passwords are separate. Changing one leaves the other as it was.
+- The web page uses plain HTTP, so others on the same network may be able to read the password.
 
-Keep the miner on a trusted network and never forward its ports to the internet. To close SSH access, log in over SSH and run these commands. They have not been tested on a miner. Keep an SD card with a working image at hand.
-
-```sh
-passwd root
-rm -f /etc/dropbear/authorized_keys /root/.ssh/authorized_keys
-```
+Tested steps for closing these on an existing miner are not available yet. Until then, isolate the miner.
 
 ## Temperature and fans
 

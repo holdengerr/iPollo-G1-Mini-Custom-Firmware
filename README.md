@@ -1,5 +1,8 @@
 # G1 Mini custom firmware
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](SECURITY.md).
+
 Custom firmware, dashboard, power control and mining software for the iPollo G1 Mini, a small Grin (Cuckatoo32) miner.
 
 [Download](#download) · [Install](docs/user/installation.md) · [What works today](#what-works-today) · [Build](docs/developer/building.md) · [Research](https://github.com/holdengerr/iPollo-G1-Mini-Research)
@@ -12,11 +15,11 @@ Custom firmware, dashboard, power control and mining software for the iPollo G1 
 
 | Release | Use it for | Tested on hardware |
 |---|---|---|
-| [1.2.1](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/releases/tag/v1.2.1) | Normal use | 8.4 hours of mining. The final image added a graph display fix, checked offline only |
-| [1.2.2-beta.1](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/releases/tag/v1.2.2-beta.1) | Miners that load the controller but get no mining replies | Two 20-minute runs. Flashing the image was not tested |
+| [1.2.1](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/releases/tag/v1.2.1) | Existing installations, isolated from other networks | 8.4 hours of mining. The final image added a graph display fix, checked offline only |
+| [1.2.2-beta.1](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/releases/tag/v1.2.2-beta.1) | Existing installations with no mining replies, isolated from other networks | Two 20-minute runs. Flashing the image was not tested |
 
 > [!WARNING]
-> Keep the miner on a network you trust. In these images the SSH root password is `admin`, a developer SSH key is installed, and changing the web password changes neither. [What to do](docs/user/known-limitations.md#remote-access).
+> No release is currently recommended for new installations. See the [security notice](SECURITY.md).
 
 `main` holds newer work that is in no release. Building `main` does not give you 1.2.1.
 

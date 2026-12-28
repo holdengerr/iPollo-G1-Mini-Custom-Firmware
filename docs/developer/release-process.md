@@ -1,5 +1,8 @@
 # Release process
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+
 ## Five separate tracks
 
 Only the first is a firmware release. The others must never be described as one.
@@ -16,8 +19,8 @@ Only the first is a firmware release. The others must never be described as one.
 
 | # | Blocker | What clears it |
 |---|---|---|
-| 1 | The root SSH password is `admin` in every image, and the web page does not change it | One password setting for both, or password login off |
-| 2 | Images up to 1.2.2-beta.1 carry a developer SSH key | Fixed in the builder. Needs a new image, and a check of its contents |
+| 1 | The [security notice](../../SECURITY.md): a diagnostic function without a login, default passwords on accounts with full rights, an extra vendor account and a developer key | A corrected image with no default password, SSH off until the owner turns it on, and the diagnostic function and extra accounts removed |
+| 2 | No automatic check rejects an image with these problems | A check that unpacks the finished image and fails on any of them |
 | 3 | The builder reads files that are not in this repository: configuration, policy, debug and boot scripts, `custom-serialctl`, `custom-miner-bootcheck`, two setup tools and three G22 profile images | Publish or rebuild each one, or remove the need for it |
 | 4 | The shipped fan helpers were copied from an older image and do not match a build from this source | Build with `BUILD_FANTACH_FROM_SOURCE=1` and a source-built PWM helper, then test all four fans on a miner |
 | 5 | The builder does not check the factory files it is given | Compare the hashes in [the build guide](building.md#factory-files) before use |
@@ -43,7 +46,7 @@ Every change that a user would notice gets a line under **Unreleased** in [CHANG
 ## Before publishing an image
 
 1. `tools/build.sh all` and the strict test run pass from a fresh clone.
-2. Unpack the finished image. Confirm that it holds no private key, authorized key, pool login or development address.
+2. Unpack the finished image. Confirm that it holds no private key, authorized key, pool login, development address, default password, unexpected account with full rights or diagnostic function without a login.
 3. On a real miner: flash, first boot by DHCP, login, password change, pool save, profile change, safe recovery, restart, reboot.
 4. Mine for 8 hours and once overnight on the default profile. Record both in the [qualification matrix](../user/qualification-matrix.md).
 5. Confirm that mining works with rail telemetry and debug readback absent.

@@ -1,5 +1,8 @@
 # G1 Mini 1.2.2-beta.1
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+
 This beta addresses a case where the miner can connect to a pool and load MCU firmware but receives no decoded mining responses. Version 1.2.1 always opened ttyS1. This build checks the successful loader and status records from the current startup and selects ttyS1, ttyS2 or ttyS3 for MCU bus 0, 1 or 2 respectively. Conflicting records stop startup. Optional debug capture skips ttyS2 when mining uses that port.
 
 CRC-valid status messages inside malformed results can now be recovered. When a partial result has waited 1.5 seconds, two consecutive status messages with valid checksums allow the parser to resume. A complete result is checked first. The receive loop now processes multiple complete frames in a single read and preserves incomplete frames until more bytes arrive. In an ARM Lua replay the previous loop decoded only one of three coalesced status frames followed by an empty read. The revised loop decoded all three.
@@ -17,8 +20,8 @@ Two earlier candidates stopped at 1872 MHz when live temperature updates went mi
 
 | DDR and configured Vddr / Vcore | Duration | Accepted | Accepted/min | Peak chip | UART ACK / NACK |
 |---|---:|---:|---:|---:|---:|
-| 1872 MHz, 1300 / 1080 mV | 1200.57 s | 42 | 2.099 | 57.81 °C | 44 / 45 |
-| 2100 MHz, 1480 / 1060 mV | 1210.95 s | 39 | 1.932 | 59.13 °C | 43 / 85 |
+| 1872 MHz, 1300 / 1080 mV | 1200.57 s | 42 | 2.099 | 57.81 Â°C | 44 / 45 |
+| 2100 MHz, 1480 / 1060 mV | 1210.95 s | 39 | 1.932 | 59.13 Â°C | 43 / 85 |
 
 **Known issue.** Serial errors remain, including a burst at 2100 MHz. The host issued 43 and 83 CRC-related negative replies respectively, plus two duplicate-related negative replies in each run. These counters are separate from pool rejects. The new parser recovered 27 and 25 embedded frames and resumed after 3 and 2 partial results respectively. The longest sampled status ages were 13 and 9 seconds. The 2100 MHz run fell below 2 accepted shares per minute. These short samples do not establish which profile is faster.
 

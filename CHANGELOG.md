@@ -2,6 +2,10 @@
 
 Versions follow the [release process](docs/developer/release-process.md#versions).
 
+## Security
+
+1.2.0, 1.2.1 and 1.2.2-beta.1 have security problems that can give others full control of the miner. Read the [security notice](SECURITY.md).
+
 ## Unreleased
 
 In `main` and in no release. **Tested offline only** unless noted.
