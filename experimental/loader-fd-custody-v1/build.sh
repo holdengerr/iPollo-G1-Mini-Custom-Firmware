@@ -4,7 +4,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$here/../.." && pwd)
 out="$here/.build"
 arm=${ARM_CC:-arm-none-linux-gnueabihf-gcc}
-base="$repo/src/miner/native/custom-mcu-loader.c"
+base="$repo/experimental/fixtures/custom-mcu-loader-v1.2.1.c"
 base_source_sha=19f4163f38e47394954518aec10088d13dfd7b6d6b32d5539a8a2da3db827d91
 base_binary_sha=b0c92ad684cdf2f1c5832e2ec37a781940ecc9bb660672fc31e5072b4a54189b
 actual=$(sha256sum "$base" | cut -d ' ' -f 1)

@@ -13,7 +13,7 @@ import unittest
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 BUILD=HERE/".build"
-BASE=ROOT/"src/miner/native/custom-mcu-loader.c"
+BASE=ROOT/"experimental/fixtures/custom-mcu-loader-v1.2.1.c"
 NAMES=("Mini-G22.bin","Mini-G22.txt","Mini-G22-Loader.bin","Mini-G22-Loader.txt")
 ARM_CC=Path(os.environ.get("ARM_CC", "arm-none-linux-gnueabihf-gcc"))
 ARM_SYSROOT=Path(os.environ.get("ARM_SYSROOT", str(ARM_CC.parent.parent/"arm-none-linux-gnueabihf/libc")))

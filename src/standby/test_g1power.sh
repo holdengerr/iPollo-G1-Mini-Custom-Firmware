@@ -23,7 +23,7 @@ S
 printf '#!/bin/sh\necho "rc $1" >>%s/calls\n' $T > $T/bin/rc
 chmod +x $T/bin/*
 sed -e "s/bound 60 /bound 3 /; s/bound 20 /bound 3 /; s#/tmp/g1#$T/tmp/g1#g; s#/tmp/custom-miner#$T/tmp/custom-miner#; s#/etc/init.d/custom-miner \(start\|stop\)#$T/bin/miner \1#g; s#/etc/init.d/custom-miner#$T/bin/rc#g; s#/usr/bin/custom-fantach#true#; s#^mining() .*#mining() { [ -f $T/mining ]; }#; s#/usr/bin/g1ctl#$T/bin/g1ctl#; s#/etc/g1power.conf#$T/etc/conf#" $here/g1power > $T/bin/g1power
-sed -e "s#/usr/bin/g1power#$T/bin/g1power#; s#/tmp/g1m-admin#$T/tmp/g1m-admin#" $here/../package/root/www/cgi-bin/g1-power > $T/bin/api
+sed -e "s#/usr/bin/g1power#$T/bin/g1power#; s#/tmp/g1m-admin#$T/tmp/g1m-admin#" $here/package/root/www/cgi-bin/g1-power > $T/bin/api
 chmod +x $T/bin/*; P=$T/bin/g1power; : >$T/calls
 is() { case "$($P status)" in *"\"state\":\"$1\""*) ;; *) echo "FAIL want $1: $($P status)"; cat $T/tmp/g1-power.log; exit 1 ;; esac; }
 case $1 in

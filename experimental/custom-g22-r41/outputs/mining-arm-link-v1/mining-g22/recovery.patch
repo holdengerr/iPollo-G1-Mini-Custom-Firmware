@@ -1,0 +1,263 @@
+--- a/async_runtime.c
++++ b/async_runtime.c
+@@ -16,5 +16,4 @@
+     NONCE_HI = 0x4100008cu, NONCE_LO = 0x41000088u,
+     PROOF = 0x41000100u, RX_READY = 1u, TX_READY = 0x40u,
+-    MAX_TURNS = 0x40000000u,
+     THERMAL_SAMPLE_INTERVAL = 0x10000u,
+     TIMER3_NOTICE = 0x3de8u, TIMER_CONTROL = 0x4f000020u,
+@@ -23,5 +22,6 @@
+     TIMER3_BIT = 8u, GPIO_SELECTOR3_BIT = 0x800u,
+     TIMER3_CHUNK = 1024u, TIMER3_MAX_EVENTS = 8192u,
+-    WATCHDOG_EQUAL_LIMIT = 6u, WATCHDOG_RESCUE_LIMIT = 3u,
++    WATCHDOG_EQUAL_LIMIT = 6u, WD_SAMPLE_MS = 100u, WD_GAP_MS = 150u,
++    WD_COST_MS = 12000u, WD_CAP_MS = 36000u,
+     META_2C = 0x4100002cu,
+     MAILBOX_DATA0 = 0x4f000260u, MAILBOX_DATA1 = 0x4f000264u,
+@@ -31,7 +31,3 @@
+ #ifndef TIMER3_MIN_EVENT_GAP
+ #define TIMER3_MIN_EVENT_GAP UINT32_C(0x1000000)
+-#endif
+-
+-#ifndef PROGRESS_SAMPLE_INTERVAL
+-#define PROGRESS_SAMPLE_INTERVAL UINT32_C(0x20000)
+ #endif
+@@ -63,3 +59,4 @@
+     bool thermal_hold;
+     bool first_asic_touch;
++    uint16_t sample_witness;
+     uint32_t timer3_gap_remaining;
+@@ -66,8 +63,8 @@
+     uint16_t timer3_events;
+     bool timer3_saw_low_after_ack;
+-    uint32_t ready_low_turns;
++    uint32_t sample_ms;
+     uint32_t progress_last;
+-    uint16_t progress_samples;
+-    bool progress_changed;
++    uint16_t rescue_debt_ms;
++    uint8_t progress_flags; /* initialized, changed, awaiting movement, sampled */
+     uint8_t watchdog_equal_samples;
+     uint8_t watchdog_rescues;
+@@ -142,2 +139,3 @@
+ static bool leases(struct runtime_state *);
++static void observe(struct runtime_state *, unsigned, uint32_t, uint32_t);
+ static bool stop_runtime(struct runtime_state *, enum stop_code);
+@@ -235,9 +231,6 @@
+         return false;
+     }
+-    if (s->timer3_events >= TIMER3_MAX_EVENTS) {
+-        return false;
+-    }
+     if (timer3_service_once()) {
+-        ++s->timer3_events;
++        if (s->timer3_events < TIMER3_MAX_EVENTS) ++s->timer3_events;
+         s->timer3_saw_low_after_ack = false;
+         s->timer3_gap_remaining = TIMER3_MIN_EVENT_GAP;
+@@ -249,6 +242,6 @@
+              s->core.generation <= 240u)) {
+             uint32_t progress = s->watchdog_rescues != 0 ? 3u :
+-                                s->progress_samples == 0 ? 0u :
+-                                s->progress_changed ? 2u : 1u;
++                                !(s->progress_flags & 8u) ? 0u :
++                                (s->progress_flags & 2u) ? 2u : 1u;
+             if (s->core.generation <= 15u && s->timer3_events <= 1023u) {
+                 uint32_t base = UINT32_C(0x4dd40000) + (progress << 16);
+@@ -344,11 +337,14 @@
+         write32(0x410002e8u - 4u*i, be32(work + 6u + 4u*i));
+     write32(0x410002ecu, (uint32_t)work[4] << 8 | work[5]);
+-    s->progress_last = read32(PROGRESS); /* Existing pre-RUN baseline read. */
+-    s->ready_low_turns = 0;
+-    s->progress_samples = 0;
+-    s->progress_changed = false;
+-    s->watchdog_equal_samples = s->watchdog_rescues = 0;
+-    s->watchdog_limit = false;
++    /* One baseline per session. Replacement neither erases a flat
++     * phase nor grants a new rescue allowance. No inferred progress. */
++    uint32_t phase = read32(PROGRESS);
+     if (!run_fresh(s,&window)) return false;
+     write32(RUN, 1u);
++    if (!(s->progress_flags & 1u)) {
++        s->progress_last = phase;
++        s->sample_ms = s->cadence.tick;
++        s->sample_witness = (uint16_t)s->cadence.witness_ms;
++        s->progress_flags = 1;
++    }
+     write32(RESULT_SLOT, UINT32_C(0x4dc20000) | (s->core.generation & 0xffffu));
+@@ -362,26 +357,44 @@
+     if (*ready) {
+         write32(RESULT_SLOT, UINT32_C(0x4dc80000) | (s->core.generation & 0xffffu));
+-    } else if (++s->ready_low_turns == PROGRESS_SAMPLE_INTERVAL) {
+-        /* This is the sole extra ASIC operation versus v2: a stock-used,
+-         * sparse 32-bit PROGRESS read after RUN while READY remains low. */
++    } else {
++        /* Check both deadlines before taking the scheduled sample. The
++         * earlier thermal check precedes UART and mailbox processing. */
++        struct tc_cadence *c = &s->cadence;
++        if (c->tick - s->sample_ms < WD_SAMPLE_MS) return true;
++        if (!tc_now(c)) return stop_runtime(s, STOP_SENSOR);
++        uint32_t now = c->tick, dt = now - s->sample_ms;
++        uint16_t w = (uint16_t)c->witness_ms;
++        uint32_t dw = (uint16_t)(w - s->sample_witness);
++        if (dt <= WD_GAP_MS && dw < WD_SAMPLE_MS) return true;
++        s->sample_ms = now;
++        uint32_t credit = dw;
++        if (credit > dt) credit = dt;
++        s->sample_witness = w;
++        s->rescue_debt_ms = credit >= s->rescue_debt_ms ? 0 : s->rescue_debt_ms - credit;
+         uint32_t value = read32(PROGRESS);
++        s->progress_flags |= 8u;
+         if (value != s->progress_last) {
+-            s->progress_changed = true;
++            s->progress_flags = (s->progress_flags | 2u) & ~4u;
+             s->watchdog_equal_samples = 0;
+-        } else if (s->watchdog_equal_samples < WATCHDOG_EQUAL_LIMIT) {
++        } else if (dt > WD_GAP_MS || dw > WD_GAP_MS) {
++            s->watchdog_equal_samples = 0;
++        } else {
+             ++s->watchdog_equal_samples;
+         }
+         s->progress_last = value;
+-        if (s->progress_samples != UINT16_MAX) ++s->progress_samples;
+-        s->ready_low_turns = 0;
+         if (s->watchdog_equal_samples == WATCHDOG_EQUAL_LIMIT) {
+             s->watchdog_equal_samples = 0;
+             if (s->thermal_hold) return false;
+-            if (s->watchdog_rescues == WATCHDOG_RESCUE_LIMIT) {
++            if (read32(READY) & 1u) return true; /* extract on next pass */
++            /* A reset that never restores movement is a hard fault.
++             * Leaky bucket allows three closely spaced recoveries,
++             * replenishing one every 12 s across jobs. */
++            if ((s->progress_flags & 4u) || s->rescue_debt_ms > WD_CAP_MS-WD_COST_MS) {
+                 s->watchdog_limit = true;
+                 return false;
+             }
+-            /* Stock rescue transaction order; sparse sampling remains v6's
+-             * existing foreground schedule because timer0 IRQ is masked. */
++            s->progress_flags |= 4u;
++            s->rescue_debt_ms += WD_COST_MS;
++            observe(s, E_DETECT, s->engine.link.job, now);
+             struct run_window window=run_begin(s);
+             if (!protected_reset(s,&window)) return false;
+@@ -390,5 +395,7 @@
+             if (!run_fresh(s,&window)) return false;
+             write32(RUN, 1u);
+-            ++s->watchdog_rescues;
++            s->sample_ms=s->cadence.tick;
++            s->sample_witness=(uint16_t)s->cadence.witness_ms;
++            if (!++s->watchdog_rescues) s->watchdog_rescues=1;
+             if (s->core.generation <= 15u)
+                 write32(RESULT_SLOT, UINT32_C(0x4dd70000) |
+--- a/protect.inc
++++ b/protect.inc
+@@ -32,5 +32,5 @@
+     struct engine *e = &s->engine;
+     if (e->stop) return false;
+-    if (e->turn >= MAX_TURNS-s->idle_polls) return stop_runtime(s, STOP_LIMIT);
++    if (e->latest_host) s->idle_polls=0; /* never reapply startup cost on wrap */
+     if (e->turn - e->latest_rail >= RAIL_GAP_TURNS) return stop_runtime(s, STOP_RAIL);
+     if (e->turn - e->latest_host >= HOST_GAP_TURNS-(e->latest_host ? 0u : s->idle_polls)) return stop_runtime(s, STOP_HOST);
+--- a/foreground.inc
++++ b/foreground.inc
+@@ -48,3 +48,6 @@
+     o->rescues = s->watchdog_rescues;
+-    o->verdict = event_code == GL_RETIRE ? e->verdict : 0;
++    /* Tag the existing sample without another bus transaction. */
++    o->verdict = event_code == GL_RETIRE ? e->verdict :
++        (event_code == E_DETECT || event_code == E_MOTION) ?
++        (s->progress_last < 255u ? (uint8_t)s->progress_last : 255u) : 0;
+     o->sequence = seq;
+@@ -118,7 +118,7 @@
+ /* A temperature packet is optional before byte zero. Once committed,
+  * block neither a retry nor expiry by granting beyond its first due turn.
+- * MAX_TURNS bounds addition, and reaching the deadline stops before TX. */
++ * All live TX deadlines are less than half a turn range away. */
+ enum { TEMP_TURN_MARGIN=1 };
+-_Static_assert(MAX_TURNS<=UINT32_MAX-TEMP_MAX_DELAY,"temperature horizon");
++_Static_assert(RX_GAP_TURNS < 0x80000000u,"TX horizon");
+ static uint32_t thermal_span(const struct runtime_state *s)
+ {
+@@ -181,5 +181,5 @@
+     struct gl_mcu *m = &e->link;
+     if (!leases(s)) return false;
+-    if ((s->tx.kind || s->tx.next) && e->turn>=s->tx.until)
++    if ((s->tx.kind || s->tx.next) && (uint32_t)(e->turn-s->tx.until)<0x80000000u)
+         return stop_runtime(s,STOP_TX);
+     if (s->tx.waiting && e->turn-s->tx.waiting_since>=RX_GAP_TURNS)
+@@ -198,6 +198,12 @@
+         uint8_t previous = s->watchdog_rescues;
++        bool awaiting_motion = (s->progress_flags & 4u) != 0;
+         bool ready = false;
+         if (!ready_once(s, &ready))
+             return stop_runtime(s, s->watchdog_limit ? STOP_WATCHDOG : STOP_SENSOR);
+-        if (s->watchdog_rescues != previous) observe(s, E_RESCUE, m->job, 0);
++        /* Diagnostic IDs are session ticks, never proof IDs. First changed
++         * sample bounds observed motion, even if the job changed meanwhile. */
++        if (s->watchdog_rescues != previous)
++            observe(s, E_RESCUE, m->job, s->sample_ms);
++        else if (awaiting_motion && !(s->progress_flags & 4u))
++            observe(s, E_MOTION, m->job, s->sample_ms);
+         if (gl_capture(m, ready, collect, s) == GL_ERROR)
+--- a/campaign_engine.h
++++ b/campaign_engine.h
+@@ -24,3 +24,3 @@
+ enum extra_event {
+-    E_RESCUE = GL_EVENTS, E_CLEAN_FULL_DROP, E_STOP
++    E_RESCUE = GL_EVENTS, E_CLEAN_FULL_DROP, E_STOP, E_MOTION, E_DETECT
+ };
+--- a/emit.inc
++++ b/emit.inc
+@@ -28,4 +28,4 @@
+     x->length=(uint8_t)bytes;
+     x->until=s->engine.turn+RX_GAP_TURNS;
+-    if (deadline && deadline<x->until) x->until=deadline;
++    if (deadline-s->engine.turn < RX_GAP_TURNS) x->until=deadline;
+ }
+--- a/cadence.h
++++ b/cadence.h
+@@ -15,4 +15,5 @@
+ struct tc_cadence {
+-    uint64_t witness_ms, origin_ms, sampled_ms;
+-    uint32_t tick, origin_tick, reference, sample_tick;
++    uint64_t witness_ms, sampled_ms;
++    uint32_t anchor_ms, prior_phase;
++    uint32_t tick, anchor_tick, reference, sample_tick;
+ };
+@@ -26,4 +27,5 @@
+         c->reference=r.reference;
+-        c->origin_ms=r.witness_ms;
+-        c->origin_tick=r.elapsed_ms;
++        c->anchor_ms=(uint32_t)r.witness_ms;
++        c->prior_phase=r.elapsed_ms-c->anchor_ms;
++        c->anchor_tick=r.elapsed_ms;
+     } else {
+@@ -32,6 +34,16 @@
+             r.elapsed_ms-c->tick>TC_STEP_MS+2*TC_SKEW_MS) return false;
+-        /* Wrapped elapsed ticks must agree with an independent absolute
+-         * witness over the entire session, not just adjacent reads. */
+-        uint32_t delta=(r.elapsed_ms-c->origin_tick)-(uint32_t)(r.witness_ms-c->origin_ms);
+-        if (delta>TC_SKEW_MS && 0u-delta>TC_SKEW_MS) return false;
++        /* Each window shares its anchor with the next 6 s. Every pair
++         * up to 6 s apart therefore shares a checked phase reference,
++         * bounding relative skew by 2*TC_SKEW_MS even across rollover.
++         * The 500 ms first-rail deadline expires before any rotation. */
++        uint32_t ms=(uint32_t)r.witness_ms;
++        uint32_t phase=r.elapsed_ms-ms;
++        uint32_t anchor=c->anchor_tick-c->anchor_ms;
++        if (phase-anchor+TC_SKEW_MS > 2u*TC_SKEW_MS ||
++            phase-c->prior_phase+TC_SKEW_MS > 2u*TC_SKEW_MS) return false;
++        if (ms-c->anchor_ms>=6000u) {
++            c->prior_phase=anchor;
++            c->anchor_ms=ms;
++            c->anchor_tick=r.elapsed_ms;
++        }
+     }
+--- a/first_rail.inc
++++ b/first_rail.inc
+@@ -8,4 +8,4 @@
+     if (!tc_now(c)) return stop_runtime(s,STOP_SENSOR);
+-    if (c->witness_ms-c->origin_ms>=TC_PERIOD_MS ||
+-        c->tick-c->origin_tick>=TC_PERIOD_MS)
++    if ((uint32_t)c->witness_ms-c->anchor_ms>=TC_PERIOD_MS ||
++        c->tick-c->anchor_tick>=TC_PERIOD_MS)
+         return stop_runtime(s,STOP_RAIL);

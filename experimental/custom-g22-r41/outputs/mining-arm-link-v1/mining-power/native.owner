@@ -1,0 +1,4 @@
+OWNER=native
+MINER_START="/usr/bin/g1-native launch"
+MINER_STOP="/usr/bin/g1-native release"
+MINER_PROC=g1-engine

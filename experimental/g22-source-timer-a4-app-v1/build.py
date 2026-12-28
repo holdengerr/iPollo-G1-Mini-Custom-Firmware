@@ -34,7 +34,7 @@ PINS = {
     STAGED / "handoff.c": "29320c0831909fe7bc5d17af8d2ddeee763e92989b0120c8fe9fe2481bebc2f4",
     SUITE / "model/cpu.py": "b45870c8f784d45c4a1458da1d2c8021b8743e6aa2960adede774436aa06d19d",
     SUITE / "model/image.py": "2d20eaddccce6f6821fd64aeaa06de05dc458927a189161f4852d9549c401bbe",
-    REPO / "src/miner/native/custom-mcu-loader.c": "19f4163f38e47394954518aec10088d13dfd7b6d6b32d5539a8a2da3db827d91",
+    REPO / "experimental/fixtures/custom-mcu-loader-v1.2.1.c": "19f4163f38e47394954518aec10088d13dfd7b6d6b32d5539a8a2da3db827d91",
 }
 OPTIONAL_LOADER_SHA = "edfd117fc98657d869a1ef9c44c7657d7677cbc1baa6ec41653179c835a55ab1"
 OPTIONAL_SIDECAR_SHA = "74cce19f8adcc907975ef97534db898034fdcd6d7e9ebf352a513338496a848f"

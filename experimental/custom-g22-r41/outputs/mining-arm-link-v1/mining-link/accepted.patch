@@ -1,0 +1,71 @@
+--- a/pool.h
++++ b/pool.h
+@@ -13,6 +13,7 @@
+ struct gp_receipt {
+     uint64_t pool, assignment, job_id, difficulty;
+     uint32_t epoch, session, job, proof, height, request, sent_ms;
++    uint32_t ledger_row;
+ };
+ struct gp_pool {
+     struct admission *host;
+@@ -22,6 +23,16 @@
+     /* Set only by the serialized owner before any send attempt. */
+     uint32_t wait_request, unwritten_request;
+     struct gp_receipt pending[GP_PENDING];
++    /* Copy at admission. A job ring slot may be reused before its reply. */
++    struct {
++        unsigned row;
++        uint8_t header[238];
++    } origin[GP_PENDING];
++    struct gp_witness {
++        struct gp_receipt receipt;
++        unsigned row;
++        uint8_t header[238];
++    } distinct[2];
+ };
+ enum gp_action { GP_ERROR = -1, GP_IDLE, GP_SUPPRESSED, GP_SENT, GP_FULL, GP_UNKNOWN, GP_DEFER };
+ enum gp_result { GP_ACCEPT = 1, GP_REJECT, GP_UNCERTAIN };
+--- a/pool.c
++++ b/pool.c
+@@ -36,6 +36,9 @@
+     for (unsigned i=0;i<GP_PENDING;i++) {
+-        if (p->pending[i].request && p->pending[i].request!=p->unwritten_request)
++        if (p->pending[i].request && p->pending[i].request!=p->unwritten_request) {
++            extern void mining_receipt(const struct gp_receipt *,unsigned);
++            mining_receipt(&p->pending[i],4);
+             ++p->unknown;
++        }
+         p->pending[i].request=0;
+     }
+ }
+@@ -131,6 +134,9 @@
+         return GP_SUPPRESSED;
+     }
+     ++p->next_id;
++    r.ledger_row=p->cursor;
++    p->origin[slot].row=p->cursor;
++    memcpy(p->origin[slot].header,j->work+4,sizeof p->origin[slot].header);
+     p->pending[slot]=r;
+     bool sent=emit(ctx,&r,line,n);
+     uint32_t wait=p->wait_request;
+@@ -162,6 +168,20 @@
+         *out=*r;
+         r->request=0;
+         if (result==GP_ACCEPT) {
++            /* Record only matched positive replies. Seed refreshes and
++             * reconnects with identical header bytes are one challenge.
++             * Preserve the ledger reference for independent replay. */
++            const struct gp_witness *first=&p->distinct[0];
++            unsigned k=first->receipt.request ? 1 : 0;
++            if (!p->distinct[k].receipt.request &&
++                (!k || (first->receipt.session==out->session &&
++                        first->receipt.job!=out->job &&
++                        first->receipt.assignment!=out->assignment &&
++                        memcmp(first->header,p->origin[i].header,sizeof first->header)))) {
++                p->distinct[k].receipt=*out;
++                p->distinct[k].row=p->origin[i].row;
++                memcpy(p->distinct[k].header,p->origin[i].header,sizeof first->header);
++            }
+             ++p->accepted;
+             p->accepted_work+=out->difficulty; /* PL_MAX rows, at most UINT32_MAX each */
+         } else if (result==GP_REJECT) ++p->rejected;

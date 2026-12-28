@@ -1,0 +1,77 @@
+--- a/async_runtime.c
++++ b/async_runtime.c
+@@ -73,6 +73,8 @@
+     bool rail_valid;
++    uint8_t observer_held;
++    uint16_t query_tick;
+     uint32_t sample_seq, sample_turn, export_seq;
+     uint16_t sample_bcd;
+-    uint8_t observer_held;
++    uint16_t query_witness;
+     struct tx_owner tx;
+     struct tc_cadence cadence;
+@@ -141,4 +142,20 @@
+ static bool stop_runtime(struct runtime_state *, enum stop_code);
+
++/* RUN starts one continuous query window. Neither ACKs, new work nor a
++ * rescue renew it. Only a complete next query in the current session
++ * does. Existing turn limits and independent protection still apply. */
++static void query_mark(struct runtime_state *s)
++{
++    s->query_tick=(uint16_t)s->cadence.tick;
++    s->query_witness=(uint16_t)s->cadence.witness_ms;
++}
++static bool query_current(struct runtime_state *s)
++{
++    if ((s->progress_flags & 1u) &&
++        ((uint16_t)(s->cadence.tick-s->query_tick)>=TQ_EXPIRY ||
++         (uint16_t)(s->cadence.witness_ms-s->query_witness)>=TQ_EXPIRY))
++        return stop_runtime(s,STOP_HOST);
++    return true;
++}
+ static bool launch_permit(struct runtime_state *);
+ /* This window starts at the previous thermal check. Intermediate checks
+@@ -164,5 +181,5 @@
+         c->tick-c->sample_tick>=TC_PERIOD_MS)
+         return stop_runtime(s,STOP_SENSOR);
+-    return true;
++    return query_current(s);
+ }
+
+@@ -348,4 +365,5 @@
+         s->sample_ms = s->cadence.tick;
+         s->sample_witness = (uint16_t)s->cadence.witness_ms;
++        query_mark(s);
+         s->progress_flags = 1;
+     }
+@@ -366,4 +384,5 @@
+         if (c->tick - s->sample_ms < WD_SAMPLE_MS) return true;
+         if (!tc_now(c)) return stop_runtime(s, STOP_SENSOR);
++        if (!query_current(s)) return false;
+         uint32_t now = c->tick, dt = now - s->sample_ms;
+         uint16_t w = (uint16_t)c->witness_ms;
+--- a/input.inc
++++ b/input.inc
+@@ -54,6 +54,12 @@
+     r->used=0;
+     struct gl_frame f;
+-    if (p[2]==TQ_KIND)
+-        return tq_request(&s->query,e->link.session,p) || stop_runtime(s,STOP_RX);
++    if (p[2]==TQ_KIND) {
++        if (!(s->progress_flags & 1u) || !tq_request(&s->query,e->link.session,p))
++            return stop_runtime(s,STOP_RX);
++        if (!tc_now(&s->cadence)) return stop_runtime(s,STOP_SENSOR);
++        if (!query_current(s)) return false;
++        query_mark(s);
++        return true;
++    }
+     if (!gl_read(p,n,&f)) return stop_runtime(s,STOP_RX);
+     if (f.session!=e->link.session) return true;
+--- a/foreground.inc
++++ b/foreground.inc
+@@ -189,4 +189,5 @@
+         return stop_runtime(s,STOP_TX);
+     if (!thermal_ok(s)) return stop_runtime(s, STOP_SENSOR);
++    if (!query_current(s)) return false;
+     if ((e->turn & 63u) == 0u && !service_core_mailbox(s))
+         return stop_runtime(s, STOP_RAIL);

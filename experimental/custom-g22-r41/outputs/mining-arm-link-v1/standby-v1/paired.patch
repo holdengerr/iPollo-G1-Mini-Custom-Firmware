@@ -1,0 +1,82 @@
+--- a/linux_custody.c
++++ b/linux_custody.c
+@@ -1,5 +1,5 @@
+ #define _GNU_SOURCE
+ #define _FILE_OFFSET_BITS 64
+-#include "linux_custody.h"
++#include "uart_guard.h"
+ #include <dirent.h>
+ #include <errno.h>
+@@ -20,5 +20,6 @@
+     uint64_t start;
+     unsigned tasks, fds, matched_tasks;
+-    int fd;
++    int fd,bus;
++    struct bridge_pin pin;
+     pid_t pid;
+ };
+@@ -44,4 +45,10 @@
+ }
+
++static bool bridge_node(const struct scan *s,const struct stat *st)
++{
++    return S_ISCHR(st->st_mode) && st->st_rdev==makedev(89,0) &&
++           (uint64_t)st->st_dev==s->pin.fs && (uint64_t)st->st_ino==s->pin.ino;
++}
++
+ static bool bound(const struct scan *s,int proc)
+ {
+@@ -57,4 +64,10 @@
+         fstatat(proc,path,&actual,0) || exe.st_dev!=actual.st_dev || exe.st_ino!=actual.st_ino ||
+         lstat("/dev/ttyS1",&tty) || !node(c,&tty)) return false;
++    if (lstat("/dev/i2c-0",&actual) || !bridge_node(s,&actual)) return false;
++    if (s->bus>=0) {
++        n=snprintf(path,sizeof path,"%d/fd/%d",(int)s->pid,s->bus);
++        if (n<=0 || (size_t)n>=sizeof path || fstatat(proc,path,&actual,0) ||
++            !bridge_node(s,&actual)) return false;
++    }
+     if (s->fd<0) return true;
+     n=snprintf(path,sizeof path,"%d/fd/%d",(int)s->pid,s->fd);
+@@ -103,5 +116,5 @@
+     DIR *d=directory(parent,path);
+     if (!d) return false;
+-    bool seen=false;
++    bool seen=false,bus_seen=false;
+     int fd;
+     const char *name;
+@@ -109,9 +122,15 @@
+         struct stat st;
+         if (++s->fds>MAX_FDS || !timely(s) || fstatat(dirfd(d),name,&st,0)) break;
+-        if (!S_ISCHR(st.st_mode) || st.st_rdev!=makedev(4,65)) continue;
++        if (!S_ISCHR(st.st_mode)) continue;
++        if (st.st_rdev==makedev(89,0)) {
++            if (!worker || bus_seen || fd!=s->bus || !bridge_node(s,&st)) break;
++            bus_seen=true;
++            continue;
++        }
++        if (st.st_rdev!=makedev(4,65)) continue;
+         if (!worker || seen || fd!=s->fd || !node(s->owner,&st)) break;
+         seen=true;
+     }
+-    return !closedir(d) && fd==-1 && seen==(worker && s->fd>=0);
++    return !closedir(d) && fd==-1 && seen==(worker && s->fd>=0) && bus_seen==(worker && s->bus>=0);
+ }
+
+@@ -149,14 +168,15 @@
+ }
+
+-bool g1_custody_check(void *state,pid_t child,int fd)
++bool paired_check(void *state,pid_t child,int fd,int bus,struct bridge_pin pin)
+ {
+     struct g1_custody *c=state;
+     if (!c || c->failed) return false;
+     c->failed=true;
++    if (!pin.ino || (bus==-1 ? fd!=-1 : bus<=3 || bus==fd)) return false;
+     if (child<=1 || child==getpid() || !c->tty_ino || c->executable<0 ||
+         !c->external.valid || c->checks>=3 ||
+         (c->checks==0 ? fd!=-1 :
+          child!=c->child || fd<=3 || (c->checks==2 && fd!=c->fd))) return false;
+-    struct scan s={.owner=c,.start=ns(),.fd=fd,.pid=child};
++    struct scan s={.owner=c,.start=ns(),.fd=fd,.bus=bus,.pin=pin,.pid=child};
+     if (!s.start || !unique(&s)) return false;
+     c->child=child;

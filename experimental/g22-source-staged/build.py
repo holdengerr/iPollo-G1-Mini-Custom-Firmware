@@ -10,7 +10,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 BOOTSTRAP = REPO / "experimental/g22-bootstrap"
-LOADER_SOURCE = REPO / "src/miner/native/custom-mcu-loader.c"
+LOADER_SOURCE = REPO / "experimental/fixtures/custom-mcu-loader-v1.2.1.c"
 NATIVE_LOADER_SHA = "19f4163f38e47394954518aec10088d13dfd7b6d6b32d5539a8a2da3db827d91"
 
 

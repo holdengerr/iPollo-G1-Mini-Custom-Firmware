@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 FIRST = HERE.parent / "g22-source-staged/first_staged"
 BOOT = runpy.run_path(str(HERE.parent / "g22-bootstrap/build.py"))
-BASE_HOST = REPO / "src/miner/native/custom-mcu-loader.c"
+BASE_HOST = REPO / "experimental/fixtures/custom-mcu-loader-v1.2.1.c"
 sys.path.insert(0, str(FIRST))
 from model import cpu
 

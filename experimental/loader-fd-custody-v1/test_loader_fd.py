@@ -11,7 +11,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = HERE / ".build"
-BASE_SOURCE = ROOT / "src/miner/native/custom-mcu-loader.c"
+BASE_SOURCE = ROOT / "experimental/fixtures/custom-mcu-loader-v1.2.1.c"
 SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
 
 

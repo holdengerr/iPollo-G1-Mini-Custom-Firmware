@@ -1,0 +1,58 @@
+--- a/src/reader.c
++++ b/src/reader.c
+@@ -32,5 +32,6 @@
+     v->verdict = p[19];
+-    if (v->turn>=0x40000000u || !v->sequence || !v->job || v->event > GL_EVENTS+2 ||
+-        v->depth > GL_QUEUE || v->rescues > 3) return 0;
++    if (!v->sequence || !v->job || v->event > GL_EVENTS+7 ||
++        v->depth > GL_QUEUE) return 0;
+     return v->event == GL_RETIRE ? v->verdict >= GL_ADMITTED && v->verdict <= GL_DUP :
++                                   v->event == GL_EVENTS+3 || v->event == GL_EVENTS+4 || v->event == GL_EVENTS+5 ||
+                                    !v->verdict;
+@@ -77,3 +77,3 @@
+     if (!a->sequence || b->sequence-a->sequence!=1) return 1;
+-    if (b->turn<a->turn) return 0;
++    if (b->turn-a->turn>=0x80000000u) return 0;
+     if (b->event!=GL_BLOCKED) return 1;
+@@ -133,3 +133,4 @@
+     uint32_t turn = u32(p+12), through = u32(p+16);
+-    if ((through==UINT32_MAX && !p[53]) || !turn || turn <= r->last_snapshot || through < r->event) return invalid(r);
++    if ((through==UINT32_MAX && !p[53]) || (r->has_snapshot && (turn==r->last_snapshot ||
++        turn-r->last_snapshot>=0x80000000u)) || through < r->event) return invalid(r);
+     struct obs_snapshot *snap = &r->assembling;
+@@ -155,2 +156,3 @@
+         r->last_snapshot = turn;
++        r->has_snapshot = 1;
+     }
+--- a/protocol/observe.h
++++ b/protocol/observe.h
+@@ -29,3 +29,3 @@
+     uint32_t lost_packets, lost_events, broken_snapshots;
+-    uint8_t pending, censored;
++    uint8_t pending, censored, has_snapshot;
+     struct obs_event last;
+--- a/src/receiver.c
++++ b/src/receiver.c
+@@ -80,5 +80,4 @@
+     uint16_t raw=(uint16_t)p[20]<<8|p[21];
+-    if (!raw || raw>=0x1951u || seq<=r->thermal_seq || sampled>sent ||
+-        sent>=0x40000000u || sent-sampled>=1024 ||
+-        (r->thermal_seq && sampled<=r->thermal_sent)) return false;
++    if (!raw || raw>=0x1951u || seq<=r->thermal_seq || sent-sampled>=1024 ||
++        (r->thermal_seq && (sampled-r->thermal_sent-1u)>=0x7fffffffu)) return false;
+     for (unsigned i=0;i<16;i+=4) if (((raw>>i)&15)>9) return false;
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -9,2 +9,3 @@
+     struct obs_reader monitor;
++    uint8_t accepted_trace[OBS_BYTES];
+     struct admission host;
+--- a/src/controller.c
++++ b/src/controller.c
+@@ -18,3 +18,5 @@
+         int rc=obs_read(&h->monitor,p,(unsigned)n,&report);
+-        return rc==1 && h->record(h->ctx,&report);
++        if (rc!=1 || n!=OBS_BYTES) return false;
++        memcpy(h->accepted_trace,p,OBS_BYTES);
++        return h->record(h->ctx,&report);
+     }
