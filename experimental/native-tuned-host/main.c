@@ -195,7 +195,11 @@ static bool receive_frames(void) {
 /* The operator writes its original /proc/uptime entry second into the
  * fresh private staging directory. Never extend the external 257 s cap. */
 static bool fits_window(void) {
+#ifdef PHASE_RUN
+    FILE *f=fopen("/tmp/g1-native-phase/entry","re");
+#else
     FILE *f=fopen("/tmp/g1-native-matched/entry","re");
+#endif
     if(!f) return false;
     uint64_t entry=0;
     int n=fscanf(f,"%10"SCNu64,&entry);
@@ -349,7 +353,25 @@ static int loop(void) {
 #endif
         if(active && now()-active>=GRAPH_DURATION_MS*MS) return 0;
 #endif
+#ifdef PHASE_RUN
+        if(!ready()) {
+            /* S29 publishes release before removing ready and signalling us.
+             * This observation alone cannot certify a successful shutdown. */
+            mark(access(RUN "release",F_OK)==0?"release_seen":"permit_lost",
+                 now(),0,0,0,0,71);
+            return 71;
+        }
+        if(!receipts_ok()) {
+            mark("receipt_fault",now(),0,0,0,0,85);
+            return 85;
+        }
+        if(pl_collect(ledger)==GL_ERROR) {
+            mark("ledger_fault",now(),0,0,0,0,86);
+            return 86;
+        }
+#else
         if(!ready() || !receipts_ok() || pl_collect(ledger)==GL_ERROR) return 71;
+#endif
         if(now()-heartbeat>=400*MS) {
             if(!health()) return 72;
             heartbeat=now();
@@ -476,7 +498,16 @@ int main(int argc,char **argv) {
         mining_receipt(&pending[i],4);
         totals.unknown++;
     }
+#ifdef PHASE_RUN
+    bool receipts_closed=receipts_close(&totals);
+    int ledger_error=pl_close(ledger);
+    if(!receipts_closed || ledger_error) {
+        mark("close_fault",end,0,0,0,0,(!receipts_closed?1u:0u)|(ledger_error?2u:0u));
+        rc=80;
+    }
+#else
     if(!receipts_close(&totals) || pl_close(ledger)) rc=80;
+#endif
     parser_changes(end);
     for(unsigned i=0;i<count;i++) {
         const struct item *v=&queue[(head+i)%CAP];

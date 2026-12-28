@@ -37,3 +37,9 @@ The runtime requires the reviewed temporary owner handoff, private RAM directori
 Build with `sh build.sh /tmp/native-r22 r22` and compare all four hashes against R22.sha256. The binary requires the operator's original boot uptime in whole seconds in the private staging directory entry file. At first work it reserves ten seconds between normal completion and the 257 s outer limit. It rejects late entry. The external supervisor scheduled a normal S29 stop about 120 s after the first positive graph observation, before the internal 210 s active limit.
 
 Four audited accepts on four headers preceded a successful service stop. The tested binary returned 71 after the request. That build groups loss of run permission with receipt and ledger faults, so the engine exit cause remains ambiguous. See [physical results](https://github.com/holdengerr/iPollo-G1-Mini-Research/pull/42). Retain independent supervision. No guarantee of a stop after Linux loss follows.
+
+## R24 sampled progress
+
+Build with `sh build.sh /tmp/new-r24 r24` and compare all five hashes with R24.sha256. R22 retains its original exit handling. R24 separates observed release, lost permission, receipt and ledger faults. The scheduled stop still requires independent confirmation.
+
+The optional g1-phase observer requires the active native PID, the installed tuned G22 and the same supervised RAM environment. Each invocation schedules ten observations 100 ms apart. A busy shared bus or late slot leaves a gap. Each sample gives PID, slot, host start, MCU tick, raw graph count, phase, countdown word, MCU tick and host end. Host times use monotonic milliseconds. Reads are sequential. Repeated values can conceal activity between reads. The observer neither diagnoses a reset nor changes recovery thresholds.
