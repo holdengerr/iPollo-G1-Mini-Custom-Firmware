@@ -1,0 +1,191 @@
+#!/bin/sh
+# g1power hook, installed as /usr/bin/g1-tuned-service. Never start directly.
+# No actuator ownership. g1power controls fan output, shutdown and recovery.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+D=/var/run/g1-tuned
+P=/usr/bin/g1power
+E=/usr/bin/g1-tuned
+T=/tmp/custom-fan-rpm.txt
+up() { cut -d. -f1 /proc/uptime; }
+owned() { /usr/bin/g1-tuned-probe owned "$1" "$2"; }
+phase() { echo "$(up) $1" >>"$D/phases"; }
+tach_ok() {
+    case "$tach" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$tach" -gt 1 ] && [ "$(readlink "/proc/$tach/exe")" = /usr/bin/custom-fantach ] &&
+    [ "$(pidof custom-fantach)" = "$tach" ] &&
+    grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$tach/status"
+}
+engine() { [ "$(readlink "/proc/$pid/exe")" = "$E" ]; }
+retire() {
+    : >"$D/release"
+    rm -f "$D/ready" "$D/permit"
+    if read -r pid <"$D/pid" && engine; then
+        kill -TERM "$pid"
+        i=0
+        while engine && [ "$i" -lt 4 ]; do sleep 1; i=$((i+1)); done
+    fi
+    ! pidof g1-tuned >/dev/null
+}
+fault() {
+    trap '' INT TERM HUP
+    rm -f "$D/ready" "$D/permit"
+    [ ! -e "$D/release" ] || exit 0
+    echo "$(up) $1" >>"$D/faults"
+    [ -z "$pid" ] || ! engine || kill -TERM "$pid"
+    # Only lock contention permits another attempt. g1power release hook
+    # retires the engine, never waits for this monitor.
+    i=0
+    while [ ! -e "$D/release" ]; do
+        "$P" stop tuned >>"$D/stop.log" 2>&1
+        rc=$?
+        [ "$rc" = 3 ] && [ "$i" -lt 8 ] || break
+        sleep 1
+        i=$((i+1))
+    done
+    echo "$(up) stop_result=$rc" >>"$D/faults"
+    exit 1
+}
+json() { jsonfilter -s "$state" -e "@.$1"; }
+starting() {
+    state=$("$P" status) && [ "$(json api)" = 1 ] &&
+    [ -n "$(json guard.uptime)" ] && [ "$(json guard.uptime)" != null ] &&
+    [ "$(json state)" = STARTING ] && [ "$(json owner)" = tuned ] &&
+    [ "$(json busy)" = true ] && [ "$(json detail.clocks_held)" = true ] &&
+    [ "$(json detail.g22_in_reset)" = false ] &&
+    [ "$(json detail.fan_permille)" = 1000 ] &&
+    [ "$(json detail.fan_fault)" = false ] && [ "$(json detail.core_target_mv)" = 1060 ]
+}
+watch() {
+    now=$(up)
+    # S29 suppresses guard telemetry if the guard PID has died. A recent
+    # /tmp/g1-guard.json alone can outlive the process that produced it.
+    guard_pid=$(cat /var/run/g1-guard.pid) && [ "$guard_pid" -gt 1 ] &&
+    grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$guard_pid/status" || return 1
+    state=$(cat /tmp/g1-guard.json) || return 1
+    g=$(json uptime)
+    [ "$g" -le "$((now+1))" ] && [ "$g" -ge "$((now-15))" ] || return 1
+    tach_ok || return 1
+    read -r epoch a b c d edges <"$T" || return 1
+    for rpm in "$a" "$b" "$c" "$d"; do
+        [ "$rpm" -ge 4000 ] && [ "$rpm" -le 12000 ] || return 1
+    done
+    # S29 clears this file on handoff. Reappearance means a competing
+    # publisher or legacy service, and would also arm the guard hung timer.
+    [ ! -e /tmp/custom-miner-stats.json ] || return 1
+    if [ "$epoch" -gt "$previous" ]; then previous=$epoch; spin=$now; fi
+    [ "$((now-spin))" -le 3 ] || return 1
+    sample=$(/usr/bin/g1-tuned-probe "$1") || return 1
+    mode=$1
+    set -- $sample
+    case "$mode:$#" in
+        held:5) ;;
+        active:12)
+            # Engine PID then host_ms0 tick0 raw40 raw44 raw30 tick1 host_ms1.
+            # Descriptive only. Split at session changes, resets and gaps.
+            echo "$pid $6 $7 $8 $9 ${10} ${11} ${12}" >>"$D/graphs" || return 1 ;;
+        *) return 1 ;;
+    esac
+    echo "$now $mode $a $b $c $d $1 $2 $3 $4 $5" >>"$D/observations" || return 1
+    [ "$1" != "$ticks" ] && [ "$3" -lt 1850 ] || return 1
+    ticks=$1
+    if [ -n "$left" ] && [ "$2" -gt "$left" ]; then seen=$now; fi
+    left=$2
+    [ "$seen" = 0 ] || { [ "$3" -gt 0 ] && [ "$((now-seen))" -le 20 ]; }
+}
+health() {
+    read -r who stamp status code extra <"$D/health" || return 1
+    [ -z "$extra" ] && [ "$who" = "$pid" ] && [ "$stamp" -ge "$start" ] &&
+    [ "$stamp" -le "$(up)" ] && [ "$stamp" -ge "$((now-3))" ] || return 1
+    if [ "$status" = 0 ]; then
+        [ "$last" = 0 ] && [ "$code" = 0 ] && [ "$((now-start))" -le 20 ]
+    else
+        [ "$status" -ge "$last" ] && [ "$status" -ge "$start" ] &&
+        [ "$status" -le "$stamp" ] && [ "$status" -ge "$((now-20))" ] &&
+        [ "$code" -gt 0 ] && [ "$code" -lt 1850 ] || return 1
+        last=$status
+    fi
+}
+monitor() {
+    trap 'fault signal' INT TERM HUP
+    start=$(up)
+    last=0
+    "$E" run &
+    pid=$!
+    echo "$pid" >"$D/pid" || fault pid
+    echo "$pid $start" >"$D/permit.new" && mv "$D/permit.new" "$D/permit" || fault permit
+    while [ ! -e "$D/release" ]; do
+        if [ ! -f "$D/ready" ]; then
+            watch held && engine && [ "$((now-start))" -le 10 ] || fault startup
+            state=$("$P" status) && [ "$(json owner)" = tuned ] || fault owner
+            if [ "$(json busy)" = true ] || [ ! -f "$D/health" ]; then
+                sleep 1
+                continue
+            fi
+            [ "$(json state)" = MINING ] || fault handoff
+        else
+            watch active || fault observation
+        fi
+        # A legitimate stop can arrive while watch was reading the bridge.
+        [ ! -e "$D/release" ] || break
+        engine || fault engine
+        [ "$now" = "$(up)" ] || [ "$(up)" -le "$((now+1))" ] || fault delay
+        health || fault health
+        [ ! -e "$D/release" ] || break
+        echo "$pid $now" >"$D/ready.new" && mv "$D/ready.new" "$D/ready" || fault ready
+        sleep 1
+    done
+    rm -f "$D/ready" "$D/permit"
+}
+[ "$(id -u)" = 0 ] || exit 1
+[ -d "$D" ] || mkdir -m 700 "$D" || exit 1
+owned "$D" 700 || exit 1
+case "$1" in
+    release) retire; exit $? ;;
+    launch) ;;
+    *) exit 2 ;;
+esac
+starting || exit 1
+pidof g1-tuned custom-mcu-loader g1m-miner-supervisor >/dev/null && exit 1
+rm -f "$D/permit" "$D/ready" "$D/health" "$D/pid" "$D/release" || exit 1
+owned /etc/g1m/approval/pool.approved 400 && owned /var/lib/g1-native/runs 700 &&
+[ -d /var/lib/g1-native/runs ] && [ -s /etc/g1m/approval/pool.approved ] || exit 1
+[ ! -e /tmp/custom-miner-stats.json ] || exit 1
+phase hold
+/usr/bin/g1ctl hold >"$D/hold.log" 2>&1 || { phase hold_failed; exit 1; }
+phase tach_check
+previous=0
+if [ -f "$T" ]; then read -r previous ignored <"$T"; fi
+tach=$(pidof custom-fantach)
+if [ -n "$tach" ]; then
+    tach_ok || { phase tach_conflict; exit 1; }
+    phase tach_existing
+else
+    /usr/bin/custom-fantach "$T" </dev/null >/dev/null 2>&1 &
+    tach=$!
+    phase tach_started
+fi
+ticks= left= seen=0 spin=0
+sleep 3
+phase sensing
+end=$(($(up)+20))
+while [ "$seen" = 0 ]; do
+    [ "$(up)" -lt "$end" ] && watch held || exit 1
+    sleep 1
+done
+phase check_handoff
+starting && watch held || exit 1
+for fd in /proc/[0-9]*/fd/*; do
+    [ "$(readlink "$fd" 2>/dev/null)" != /dev/ttyS1 ] || exit 1
+done
+phase spawn
+monitor </dev/null >>"$D/service.log" 2>&1 &
+m=$!
+i=0
+while kill -0 "$m" && [ "$i" -lt 8 ]; do
+    [ ! -s "$D/pid" ] || exit 0
+    sleep 1
+    i=$((i+1))
+done
+kill -TERM "$m"
+exit 1
