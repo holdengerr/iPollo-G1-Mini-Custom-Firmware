@@ -1,7 +1,7 @@
 # Installation
 
 > [!CAUTION]
-> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing passwords, including the `root` password, is not enough. [Read the security notice](../../SECURITY.md).
 
 ## Before you start
 
@@ -27,6 +27,7 @@ The public image defaults to:
 
 - network mode: `DHCP`
 - login: `admin` / `admin`
+- pool account: none in 1.2.1 and 1.2.2-beta.1. **1.2.0 comes with an account that is not yours.** [Check your pool account](../../SECURITY.md#check-pool)
 - default profile: safe
 
 Find the miner from your router or DHCP lease table, then open the dashboard in a browser.
@@ -35,10 +36,10 @@ Find the miner from your router or DHCP lease table, then open the dashboard in 
 
 1. Open the dashboard and confirm live stats are updating.
 2. Open the Admin page and log in with `admin` / `admin`.
-3. Change the password. This changes only the web password. [SSH is separate](known-limitations.md#remote-access).
-4. Enter your own pool account/worker identity and save the pool settings.
+3. Change the password. This changes only the web password and **does not secure the miner**. Changing the `root` password as well does not either. [Keep the miner isolated](../../SECURITY.md).
+4. Enter your own pool account/worker identity and save the pool settings. Read them again after saving.
 5. Confirm the miner is running on the safe profile.
-6. Confirm accepted shares increase.
+6. Confirm that accepted shares increase, and that this miner and your payout address show up in **your own** pool dashboard.
 
 ## Optional Hardware-Dependent Checks
 
