@@ -1,0 +1,43 @@
+{
+  "stable": {
+    "ref": "refs/tags/v1.2.1",
+    "commit": "511c6d910a1bac8ce340ee593359044ecb533050",
+    "paths": [
+      "src",
+      "scripts",
+      "docs",
+      "tools/mcu-firmware-studio"
+    ]
+  },
+  "beta": {
+    "ref": "refs/tags/v1.2.2-beta.1",
+    "commit": "505e656360fd9370d91e43a922d2f3f40772a3e6",
+    "paths": [
+      "src",
+      "scripts",
+      "docs"
+    ]
+  },
+  "power": {
+    "ref": "refs/pull/58/head",
+    "commit": "c9423538643d7c9632fd5e384cc3c5ccac10e548",
+    "paths": [
+      "src/standby",
+      "docs/developer/power-api.md"
+    ]
+  },
+  "native": {
+    "ref": "refs/pull/60/head",
+    "commit": "3885d64cc4be2a4d3257bdfa58ff4b61a4b4ebef",
+    "paths": [
+      "experimental/native-tuned-host"
+    ]
+  },
+  "analysis": {
+    "ref": "refs/pull/61/head",
+    "commit": "a1e3d92b59362dd12ba1169e664f8e15cd7c34f0",
+    "paths": [
+      "tools/autotune"
+    ]
+  }
+}
