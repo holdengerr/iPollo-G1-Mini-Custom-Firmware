@@ -6,6 +6,7 @@ Until that day, pull requests 7 to 22 and 24 to 30 had reached only the branch `
 
 | Pull request | Subject | Result |
 |---|---|---|
+| [66](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/pull/66) | Document what exists, how far it is tested and what blocks a release | Merged |
 | [65](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/pull/65) | Refuse to mine after a G22 image mismatch and block double starts | **Open.** Needs one boot, start and restart on a miner |
 | [64](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/pull/64) | Raise fans to maximum when the temperature input is lost | **Open.** Needs a lost-sensor test on a miner |
 | [63](https://github.com/holdengerr/iPollo-G1-Mini-Custom-Firmware/pull/63) | Integrate the custom pipeline, 1.2.2-beta.1 and the reviewed backlog | Integration of the pipeline branch, 1.2.2-beta.1 and 25 pull requests |
