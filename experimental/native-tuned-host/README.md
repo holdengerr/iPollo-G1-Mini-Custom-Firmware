@@ -1,5 +1,13 @@
 # Native ARM mining with the installed tuned G22
 
+**Status: demonstrated in short attended runs. Experimental. Not in any release.**
+
+This is the current native ARM mining program. `r32` mined in session R36: 182 seconds, four accepted proofs for four different jobs, about 101 W. `r39` also keeps a private record of every job sent. It mined in session R44C: 182 seconds, six accepted proofs on four headers, and all nine jobs recorded. The older builds below are kept so that their results can be reproduced.
+
+It mines with the G22 firmware already on the miner, which is derived from the factory image. The fully project-owned pair is [`custom-g22-r41`](../custom-g22-r41/README.md), which has never run.
+
+Session names and build names differ. R9 to R44C are sessions on the miner, and `r12` to `r39` select a build.
+
 These are the bounded R11B and R12 experiments. It replaces the Lua mining process while using the installed tuned G22 application and S29 power service. It does not install firmware, implement the G22 or replace electrical protection. Do not launch it as a standalone init service.
 
 ## Build and verify
@@ -62,7 +70,7 @@ Run `python3 -B governor_windows.py SESSION_DIRECTORY` with assertions enabled. 
 
 ## R39 — retain work even when no result returns
 
-This optional build has been tested offline. No physical R39 session is claimed. Use a new output directory and the compiler above.
+This optional build first ran on December 28, 2026, in session R44C. Use a new output directory and the compiler above.
 
 ```sh
 sh build.sh /tmp/native-r39 r39

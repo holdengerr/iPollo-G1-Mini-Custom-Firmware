@@ -8,6 +8,7 @@ This page describes the supported control surface exposed by `admin.html`.
 - default password: `admin`
 - login is cookie-based in the browser
 - change the password after first boot
+- this is the web password only. [SSH has its own](known-limitations.md#remote-access)
 
 ## Pool
 

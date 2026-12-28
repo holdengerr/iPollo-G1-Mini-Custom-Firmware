@@ -221,8 +221,12 @@ sed -i "s#^admin:[^:]*:#admin:${ADMIN_HASH}:#" etc/shadow
 sed -i "s#^iPollo:[^:]*:#iPollo:${ADMIN_HASH}:#" etc/shadow
 
 mkdir -p root/.ssh etc/dropbear tmp
-install -m 0600 "$OUT/keys/g1mini_openwrt_ed25519.pub" root/.ssh/authorized_keys
-install -m 0600 "$OUT/keys/g1mini_openwrt_ed25519.pub" etc/dropbear/authorized_keys
+# No SSH key goes into an image unless the builder names one. Images up to 1.2.2-beta.1 carried the developer's key.
+rm -f root/.ssh/authorized_keys etc/dropbear/authorized_keys
+if [ -n "${SSH_AUTHORIZED_KEY_FILE:-}" ]; then
+	install -m 0600 "$SSH_AUTHORIZED_KEY_FILE" root/.ssh/authorized_keys
+	install -m 0600 "$SSH_AUTHORIZED_KEY_FILE" etc/dropbear/authorized_keys
+fi
 
 install -m 0755 "$REPO_ROOT/src/miner/custom-grin-miner.lua" usr/bin/custom-grin-miner.lua
 install -m 0755 "$FANTACH" usr/bin/custom-fantach
