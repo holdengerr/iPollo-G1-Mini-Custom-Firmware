@@ -1,5 +1,8 @@
 # G1 Mini Custom Firmware 1.2.1
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+
 ## Highlights
 
 - Fixed the dashboard trend graph so startup and restart gaps are not rendered as repeated drops to zero.

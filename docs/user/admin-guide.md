@@ -1,5 +1,8 @@
 # Admin Guide
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+
 This page describes the supported control surface exposed by `admin.html`.
 
 ## Login
@@ -8,7 +11,7 @@ This page describes the supported control surface exposed by `admin.html`.
 - default password: `admin`
 - login is cookie-based in the browser
 - change the password after first boot
-- this is the web password only. [SSH has its own](known-limitations.md#remote-access)
+- this is the web password only. [SSH has its own](known-limitations.md#remote-access), and changing one does not change the other
 
 ## Pool
 

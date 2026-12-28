@@ -1,5 +1,8 @@
 # Installation
 
+> [!CAUTION]
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+
 ## Before you start
 
 - **Everything on the miner's internal flash is replaced**, including settings. Write down your pool and network settings.
@@ -7,7 +10,7 @@
 - Check the download against `checksums.txt`. In PowerShell: `Get-FileHash G1M-1.2.1.img.gz`.
 - Do not cut the power while flashing.
 
-Read [Known limitations](known-limitations.md#remote-access) before connecting the miner to a shared network.
+Connect the miner only to a separate network that computers you trust can reach. Read the [security notice](../../SECURITY.md) first.
 
 ## Flashing
 
@@ -52,10 +55,12 @@ Both use the same steps as a first installation, with the image you want.
 
 | From | To | Notes |
 |---|---|---|
-| Factory | 1.2.1 | Normal path |
+| Factory | 1.2.1 | Not recommended until a corrected release is available |
 | 1.2.1 | 1.2.2-beta.1 | Only if 1.2.1 gets no mining replies. Flashing this image has not been tested on hardware |
 | 1.2.2-beta.1 | 1.2.1 | Same steps. Not tested on hardware |
 | Any | Factory | Use the manufacturer's SD image |
 | Any | `main` | There is no image. Do not copy single files from `main` onto a miner |
+
+Installing 1.2.0, 1.2.1 or 1.2.2-beta.1 again brings back the default accounts, the developer key and the diagnostic function. Moving between these versions does not fix them.
 
 Settings are not known to survive a change of version. Expect to enter them again.
