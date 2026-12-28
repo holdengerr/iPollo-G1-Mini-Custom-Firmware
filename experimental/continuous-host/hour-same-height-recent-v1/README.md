@@ -1,0 +1,9 @@
+# Bounded recent same-height work submission
+
+This is a separate **offline policy candidate** based on `../hour-proof-provenance-integrated-v2/`. Source SHA-256: `5875974ff27feb68afd012b95ed19fd38a29c498ad091b107791dacdc1707e5e`. `POLICY_DIFF.txt` shows its additions to that host. It is not part of the first paired MCU/host compatibility screen.
+
+The host records the first host-observed pool job that differs from each dispatched work item. It keeps unique exact-work proof validation, matched telemetry, duplicate blocking, the same pool generation and the same height. When a changed same-height job would exceed the ordinary 30-second work-age grace, this profile permits submission only if the post-verification decision is within **one second of the first observed replacement** and the work is at most **60 seconds old**. Otherwise it quarantines as before. The exception event contains the absolute decision and first-replacement timestamps and the ages used. It is emitted before the pool write; only subsequent `pool_submit` and `pool_response` events establish submission and acceptance.
+
+The saved four-window timing analysis found six valid same-height proofs that meet these bounds, out of ten originally quarantined by grace. This is a counterfactual submission count. Saved Stratum events lack `clean_jobs` or equivalent invalidation evidence, so pool acceptance is unknown. The repository's separate `../hour-clean-jobs-receipt-v1/` profile is an observational prerequisite for interpreting old-job validity.
+
+The offline ARM Lua boundary test and ten fake-UART/fake-pool scenarios passed. Reproducible evidence, independent source review, and hashes are under `C:\G1MiniReverse\outputs\parallel-engineering\host-policy-v1`. No production pool result, accepted-work gain, or deployment qualification is claimed.

@@ -1,0 +1,44 @@
+--- a/async_runtime.c
++++ b/async_runtime.c
+@@ -397,3 +397,5 @@
+         s->progress_flags |= 8u;
++        bool first_motion = false;
+         if (value != s->progress_last) {
++            first_motion = (s->progress_flags & 4u) != 0;
+             s->progress_flags = (s->progress_flags | 2u) & ~4u;
+@@ -406,4 +408,16 @@
+         }
+         s->progress_last = value;
++        /* One raw graph read on first motion, a 1024 ms boundary or a
++         * pending rescue. Never use the candidate counter as a permit.
++         * Both endpoints are MCU samples, not UART arrival times. */
++        if (first_motion || (now >> 10) != ((now-dt) >> 10) ||
++            s->watchdog_equal_samples == WATCHDOG_EQUAL_LIMIT) {
++            uint32_t count = read32(UINT32_C(0x41000040));
++            if (!tc_now(c)) return stop_runtime(s, STOP_SENSOR);
++            if (!query_current(s)) return false;
++            observe(s, E_GRAPH_BEGIN, s->engine.link.job, now);
++            observe(s, E_GRAPH_RAW, s->engine.link.job, count);
++            observe(s, E_GRAPH_END, s->engine.link.job, c->tick);
++        }
+         if (s->watchdog_equal_samples == WATCHDOG_EQUAL_LIMIT) {
+             s->watchdog_equal_samples = 0;
+--- a/campaign_engine.h
++++ b/campaign_engine.h
+@@ -23,5 +23,6 @@
+ };
+ enum extra_event {
+-    E_RESCUE = GL_EVENTS, E_CLEAN_FULL_DROP, E_STOP, E_MOTION, E_DETECT
++    E_RESCUE = GL_EVENTS, E_CLEAN_FULL_DROP, E_STOP, E_MOTION, E_DETECT,
++    E_GRAPH_BEGIN, E_GRAPH_RAW, E_GRAPH_END
+ };
+
+--- a/foreground.inc
++++ b/foreground.inc
+@@ -49,5 +49,5 @@
+     /* Tag the existing sample without another bus transaction. */
+     o->verdict = event_code == GL_RETIRE ? e->verdict :
+-        (event_code == E_DETECT || event_code == E_MOTION) ?
++        (event_code == E_DETECT || event_code == E_MOTION || event_code == E_GRAPH_BEGIN) ?
+         (s->progress_last < 255u ? (uint8_t)s->progress_last : 255u) : 0;
+     o->sequence = seq;

@@ -1,0 +1,9 @@
+# Exact-work proof provenance with pending-CMD01 recovery
+
+This is a separately versioned **offline** host source candidate. It is built from the held `hour-prior-cmd04-continue-v1` path and adds proof-first telemetry attribution. The Lua source is SHA-256 `3c3586de4b7e9001d3e12bb3e2a55b61f4b2831809902ca576b8d192db35712e`; `HOST_DIFF.txt` shows the change against the pinned held host SHA-256 `182c26a471508327940fad13a512e44687c3ca30b3055740ce50c74f8d89c3da`.
+
+In the ordinary path, the host checks a complete result against retained work, requires one exact proof match, then compares telemetry with that matched work. It retains the inherited prompt ACK and pool eligibility rules. In the pending-CMD01 path, it uniquely verifies the immediately prior work and its telemetry **before** a fresh prior-generation ACK_PENDING witness permits the tokenless ACK. It waits for ARM and reissues the byte-identical pending CMD00 under the same generation; that recovery proof is not submitted to the pool. The held one-writer and at-most-two-ACK ordering remains essential.
+
+Offline QEMU/PTy/fake-pool tests passed three ordinary, seven pending-recovery, and six provenance scenarios. A separate hosted MCU-source model generated the old CMD04 bytes and fed them into eight host recovery cases. Those tests and manifests are saved under `C:\G1MiniReverse\outputs\parallel-engineering\host-continuous-v2`; they model ordering, not real-time target UART behavior. The paired MCU candidate and this host have not been physically qualified together. A READY transition after the MCU's pre-stage check, slow partial frames, UART FIFO timing and actual pool acceptance remain unresolved.
+
+This source is not a deployment package. The separately versioned same-height recent-work policy is excluded; no clock, voltage or ASIC setting is changed here. Preserve the original firmware and service recovery path for any later bounded physical trial.

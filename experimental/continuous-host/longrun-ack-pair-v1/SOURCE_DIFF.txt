@@ -1,0 +1,13 @@
+--- active-reconnect-v1/custom_mcu_host_active_reconnect_v1.lua
++++ longrun-ack-pair-v1/custom_mcu_host_longrun_ack_v1.lua
+@@ -404,9 +404,9 @@
+   local epoch_id=assert(os.getenv("G1_EPOCH_ID"),"MCU epoch identity required")
+   local image_sha=assert(os.getenv("G1_EPOCH_IMAGE_SHA256"),"MCU image pin required")
+   local pool_generation=assert(tonumber(os.getenv("G1_EPOCH_POOL_GENERATION")),"pool epoch required")
+   assert(epoch_id:match("^[0-9a-f]+$") and #epoch_id==32 and
+-         image_sha=="f58c2725fcd2fb1ac52de7e62dc5520d5388b610e6488589ff4a17443f1e2e33" and
++         image_sha=="89ce434bb7f6551ffc0a973f3eeba1d0582859c2a13cbd3dff9bf2299c833840" and
+          pool_generation==math.floor(pool_generation) and pool_generation>=1)
+   assert(sha(ledger_helper)=="b59a1be6202f4005e42a41e1e235012c35a3be6363ae395b5c6584c674d1a883",
+          "unreviewed ledger helper")
+   assert(sha(ledger_supervisor)=="7b56f1532889247d5e63acb55e1bf5928f4811a35a1c34a0391fd0251436dfef",

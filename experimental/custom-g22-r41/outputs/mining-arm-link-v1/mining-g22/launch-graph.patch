@@ -1,0 +1,58 @@
+--- a/foreground.inc
++++ b/foreground.inc
+@@ -2,5 +2,5 @@
+ /* Compiled after the pinned low-level functions, in place of the original
+  * untagged parser, synchronous core and foreground loop. */
+-static void observe(struct runtime_state *s, unsigned event_code, uint32_t job, uint32_t id)
++static void observe_phase(struct runtime_state *s, unsigned event_code, uint32_t job, uint32_t id, uint32_t phase)
+ {
+     struct engine *e = &s->engine;
+@@ -50,8 +50,29 @@
+     o->verdict = event_code == GL_RETIRE ? e->verdict :
+         (event_code == E_DETECT || event_code == E_MOTION || event_code == E_GRAPH_BEGIN) ?
+-        (s->progress_last < 255u ? (uint8_t)s->progress_last : 255u) : 0;
++        (phase < 255u ? (uint8_t)phase : 255u) : 0;
+     o->sequence = seq;
+     ++e->log_rows;
+     e->sequence = seq;
++}
++
++static void observe(struct runtime_state *s, unsigned code, uint32_t job, uint32_t id)
++{
++    observe_phase(s, code, job, id, s->progress_last);
++}
++
++/* The last run_fresh tick precedes RUN. Read both registers after RUN
++ * without replacing the watchdog baseline or implying graph completion. */
++static bool launched_graph(struct runtime_state *s)
++{
++    struct tc_cadence *c=&s->cadence;
++    uint32_t before=c->tick, job=s->engine.link.job;
++    uint32_t phase=read32(PROGRESS);
++    uint32_t count=read32(UINT32_C(0x41000040));
++    if (!tc_now(c)) return stop_runtime(s,STOP_SENSOR);
++    if (!query_current(s)) return false;
++    observe_phase(s,E_GRAPH_BEGIN,job,before,phase);
++    observe(s,E_GRAPH_RAW,job,count);
++    observe(s,E_GRAPH_END,job,c->tick);
++    return true;
+ }
+
+@@ -207,6 +228,8 @@
+         /* Diagnostic IDs are session ticks, never proof IDs. First changed
+          * sample bounds observed motion, even if the job changed meanwhile. */
+-        if (s->watchdog_rescues != previous)
++        if (s->watchdog_rescues != previous) {
+             observe(s, E_RESCUE, m->job, s->sample_ms);
++            if (!launched_graph(s)) return false;
++        }
+         else if (awaiting_motion && !(s->progress_flags & 4u))
+             observe(s, E_MOTION, m->job, s->sample_ms);
+--- a/arbitrate.inc
++++ b/arbitrate.inc
+@@ -66,4 +66,5 @@
+         reserve(s,TX_STARTED,GL_META,x->waiting_since+RX_GAP_TURNS);
+         flush_side(s);
++        if (fresh && !launched_graph(s)) return false;
+     }
+     return service_rx(s,1);

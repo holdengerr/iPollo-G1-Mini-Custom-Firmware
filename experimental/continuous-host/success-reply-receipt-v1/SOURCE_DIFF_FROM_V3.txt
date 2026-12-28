@@ -1,0 +1,87 @@
+--- frozen-v5-host
++++ host-success-reply-receipt-v1
+@@ -129,6 +129,38 @@
+   file(temporary,bytes)
+   assert(run_ok("chmod 600 " .. q(temporary)),"private receipt chmod failed")
+   assert(os.rename(temporary,path))
++end
++local function safe_success_raw(line,id)
++  -- The decoded table alone cannot rule out duplicate JSON keys whose earlier
++  -- value contained arbitrary server text. Store raw bytes only for this small
++  -- exact lexical envelope; all other accepted replies remain metadata-only.
++  if type(id)~="string" or not id:match("^[1-9]%d*$") or #id>8 or
++     type(line)~="string" or #line>512 or line:find("%c") or
++     line:find("\\",1,true) then return nil end
++  local body=line:match("^%s*{%s*(.-)%s*}%s*$")
++  if not body or body=="" or body:match("^%s*,") or
++     body:match(",%s*,") or body:match(",%s*$") then return nil end
++  local seen={}
++  for part in body:gmatch("[^,]+") do
++    local key,value=part:match('^%s*"([%a]+)"%s*:%s*(.-)%s*$')
++    if not key or seen[key] then return nil end
++    if key=="id" then
++      if value~='"'..id..'"' and value~=id then return nil end
++    elseif key=="result" then
++      if value~='"ok"' then return nil end
++    elseif key=="error" then
++      if value~="null" then return nil end
++    elseif key=="jsonrpc" then
++      if value~='"2.0"' then return nil end
++    elseif key=="method" then
++      if value~='"submit"' then return nil end
++    else return nil end
++    seen[key]=true
++  end
++  if not seen.id or not seen.result then return nil end
++  return "id_match_result_ok_error_"..(seen.error and "null" or "absent")..
++         "_jsonrpc_"..(seen.jsonrpc and "present" or "absent")..
++         "_method_"..(seen.method and "present" or "absent")
+ end
+ local function health_ok() return run_ok(q(health) .. " runtime >/dev/null 2>&1") end
+ local witness_count=0; local archived_witness_bytes=0
+@@ -404,6 +436,7 @@
+   local last_arm_read_ns=0; local last_health_ns=start
+   local final_arm_word=nil
+   local pending={}; local seen={}; local pool_reconnect_count=0
++  local raw_ok_count=0; local raw_ok_bytes=0
+   local reissue_pending=nil; local acknowledged_prior_hash=nil; local prior_ack_attempts=0
+   local function only_completed_submit_accepts(lines)
+     -- This check is deliberately narrower than "no job method". A partial
+@@ -507,12 +540,36 @@
+                  "pool reply journal failed")
+           pending[id]=nil
+           local accepted=reply_class=="ok-null"
++          local success_raw_sha=nil; local success_raw_bytes=nil
++          local success_raw_shape=nil; local success_raw_capture=nil
++          if accepted then
++            success_raw_shape=safe_success_raw(line,id)
++            if not success_raw_shape then success_raw_capture="unsafe_shape_skipped"
++            elseif raw_ok_count>=64 or raw_ok_bytes+#line+1>32768 then
++              success_raw_capture="budget_exhausted"
++            else
++              local raw_path=run_dir.."/pool-ok-reply-"..id..".bin"
++              local ok,receipt_sha=pcall(function()
++                file(raw_path,line.."\n")
++                return sha(raw_path)
++              end)
++              if ok then
++                raw_ok_count=raw_ok_count+1; raw_ok_bytes=raw_ok_bytes+#line+1
++                success_raw_sha=receipt_sha; success_raw_bytes=#line+1
++                success_raw_capture="private_bounded"
++              else success_raw_capture="write_failed_delivery_unchanged" end
++            end
++          end
+           emit({event="pool_response",submit_id=id,pool_accepted=accepted,
+                  rejection_text=accepted and "" or
+                    (reply_class=="stale-32503" and "stale:-32503" or tostring(obj.result)),
+                 reply_class=reply_class,
+                 rejection_code=reply_class=="stale-32503" and -32503 or nil,
+-                raw_reply_sha256=stale_reply_sha,
++                raw_reply_sha256=success_raw_sha or stale_reply_sha,
++                raw_reply_bytes=success_raw_bytes,
++                raw_reply_line_bytes=accepted and #line or nil,
++                raw_reply_shape=success_raw_shape,
++                raw_reply_capture=success_raw_capture,
+                 response_monotonic_ns=mono(),submit_monotonic_ns=p.submit_ns,
+                 generation_id=p.generation,pool_generation=p.pool_generation,
+                 pool_job_id=p.job_id,height=p.height,difficulty=p.difficulty,

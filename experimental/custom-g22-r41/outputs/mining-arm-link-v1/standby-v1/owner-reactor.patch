@@ -1,0 +1,60 @@
+--- a/reactor.h
++++ b/reactor.h
+@@ -40,6 +40,11 @@
+     char line[GPP_MAX_LINE+1];
+     bool template_due;
+     enum nr_fault fault;
++    const struct owner *controller;
++    uint64_t owner_epoch, connecting;
++    int linked_pool;
++    struct boot_bridge *output_bridge;
++    uint64_t canceled_submits,ack_attempts;
+ };
+ /* All descriptors are borrowed, nonblocking and close-on-exec. Caller has
+  * sent exactly one login request on an authenticated transport. No replies
+--- a/reactor.c
++++ b/reactor.c
+@@ -1,6 +1,7 @@
+ #define _GNU_SOURCE
+ #include "reactor.h"
+ #include "bound.h"
++#include "owner.h"
+ #include <string.h>
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -160,6 +161,10 @@
+         if (ready<0) return stop(r,NR_IO);
+         if (!ready) return true; /* sender checks whether frame advanced */
+     }
++    /* No teardown or descriptor replacement inside the reactor. */
++    if (((kind==OUT_JOB || pool) && !owner_permits(r)) ||
++        !owner_output_current(r)) return stop(r,NR_GUARD);
++    if (kind==OUT_ACK) ++r->ack_attempts;
+     if (pool) host(r)->pool.unwritten_request=0;
+     ssize_t sent=pool ? send(r->pool,data,n,MSG_NOSIGNAL|MSG_DONTWAIT)
+                       : write(r->uart_out,data,n);
+@@ -237,6 +242,8 @@
+     struct gpp_message parsed;
+     if (!gpp_parse(r->line,n,&parsed) || (r->template_due && parsed.kind==GPP_TEMPLATE))
+         return stop(r,NR_PROTOCOL);
++    if ((parsed.kind==GPP_JOB || parsed.kind==GPP_TEMPLATE) &&
++        !owner_permits(r)) return stop(r,NR_GUARD);
+     uint8_t seed[8]={0};
+     if ((parsed.kind==GPP_JOB || parsed.kind==GPP_TEMPLATE) &&
+         !r->ops.seed(r->ops.ctx,seed)) return stop(r,NR_ENTROPY);
+@@ -323,6 +330,7 @@
+     struct gp_pool *p=&host(r)->pool;
+     p->unwritten_request=p->next_id;
+     int rc=out_submit(&r->gate.serial.transport);
++    if (rc==GP_UNKNOWN && p->unwritten_request) ++r->canceled_submits;
+     p->unwritten_request=0;
+     if (rc==GP_ERROR || rc==GP_UNKNOWN) return stop(r,NR_UNCERTAIN);
+     if (rc==GP_SUPPRESSED) {
+@@ -336,6 +344,7 @@
+ {
+     const struct scheduler *s=r->gate.serial.schedule;
+     uint8_t seed[8]={0};
++    if (!host(r)->count && !owner_permits(r)) return stop(r,NR_GUARD);
+     if (!host(r)->count && !s->waiting_job &&
+         !r->ops.seed(r->ops.ctx,seed)) return stop(r,NR_ENTROPY);
+     if (tg_write(&r->gate,seed)==SD_ERROR) return stop(r,NR_GUARD);

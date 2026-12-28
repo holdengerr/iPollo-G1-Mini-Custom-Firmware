@@ -1,0 +1,25 @@
+#!/bin/sh
+# g1cycle N : N times stop -> verified standby -> start -> first accepted share. Stops at the first failure.
+# `touch /tmp/g1cycle.stop` ends it after the present cycle, mining. One row per cycle in /tmp/g1cycle.csv, with running totals of
+# regulator transactions, retries, repeated line writes and failures, and of kernel flash read errors. On a failure the unit is left as g1power left it (fans at 100%).
+export LC_ALL=C
+N=$1; O=/tmp/g1cycle.csv; P=${G1POWER:-/usr/bin/g1power}; boot=$(cat /proc/sys/kernel/random/boot_id)
+u() { cut -d' ' -f1 /proc/uptime; }
+f() { grep -oE "\"$1\":[0-9]+" /tmp/custom-miner-stats.json 2>/dev/null | head -1 | cut -d: -f2; }
+b() { sed -n "s/.*\"$1\":\([0-9]*\).*/\1/p" /tmp/g1-bus.json 2>/dev/null; }
+end() { echo "result=$1 cycles=$((i - 1)) up=$(u)" >>$O; exit "$2"; }
+echo "cycle,stop_at,held_by,standby_at,standby_state_ok,start_at,mining_at,accept_at,accepted,rejected,tach_standby,bus_transactions,bus_retries,bus_line_repeats,bus_failed,flash_errors" >$O; rm -f /tmp/g1cycle.stop
+i=1
+while [ $i -le "$N" ]; do
+  [ -e /tmp/g1cycle.stop ] && end stopped_on_request 0
+  a=$(u); $P stop >/dev/null || end stop_failed 1; h=$(u)
+  k=0; until $P status | grep -q '"state":"STANDBY".*"g22_in_reset":true'; do k=$((k + 1)); [ $k -gt 150 ] && end no_standby 1; $P status | grep -q "\"state\":\"FAULT\"" && end fault 1; sleep 1; done
+  s=$(u); sleep 20; $P status | grep -q '"state":"STANDBY".*"g22_in_reset":true' && ok=1 || end standby_lost 1
+  t=$(cut -d' ' -f2-5 /tmp/custom-fan-rpm.txt | tr ' ' '/')
+  b=$(u); $P start >/dev/null || end start_failed 1; m=$(u)
+  k=0; until [ "$(f accepted)" ] && [ "$(f accepted)" -ge 1 ]; do k=$((k + 1)); [ $k -gt 420 ] && end no_accept 1; sleep 1; done
+  c=$(u); sleep 15
+  [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || end rebooted 1
+  echo "$i,$a,$h,$s,$ok,$b,$m,$c,$(f accepted),$(f rejected),$t,$(b transactions),$(($(b read_retries) + $(b write_retries) + $(b restore_retries))),$(b line_repeats),$(b failed),$(dmesg | grep -cE "SQUASHFS error|jffs2.*(CRC|error)")" >>$O; i=$((i + 1))
+done
+end complete 0

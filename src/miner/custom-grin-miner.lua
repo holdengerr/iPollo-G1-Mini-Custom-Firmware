@@ -399,6 +399,13 @@ stats = {
   adjacent_duplicate_class_after_reject = 0,
   adjacent_duplicate_class_job_rollover = 0,
   adjacent_duplicate_class_unknown = 0,
+  adjacent_observed_pending = 0,
+  adjacent_observed_accepted = 0,
+  adjacent_observed_rejected = 0,
+  adjacent_observed_unresolved = 0,
+  adjacent_observed_unbound = 0,
+  adjacent_observed_changed_bytes = 0,
+  adjacent_observed_changed_job = 0,
   unknown_result_refreshes = 0,
   no_accept_result_refreshes = 0,
   last_result_refresh_reason = "",
@@ -534,6 +541,8 @@ stats = {
   uart_result_acks = 0,
   uart_result_nacks = 0,
   uart_drain_bytes = 0,
+  mining_uart = tty,
+  uart_runtime_rx_bytes = 0,
   accepted = 0,
   rejected = 0,
   submit_ok = 0,
@@ -1316,6 +1325,22 @@ local function update_fault_state(status, now)
   set_fault_led(stats.fault)
 end
 
+-- Preserve the legacy byte count of the JSON with a zero placeholder.
+-- Only splice a unique, complete numeric token in compact LuCI output.
+local function encode_stats(stats, encode)
+  stats.stats_payload_bytes = 0
+  local payload = encode(stats)
+  stats.stats_payload_bytes = #payload
+  local key = '"stats_payload_bytes":0'
+  local first, last = payload:find(key, 1, true)
+  if first and payload:sub(first - 1, first - 1):match("[{,]") and
+      payload:sub(last + 1, last + 1):match("[,}]") and
+      not payload:find(key, last + 1, true) then
+    return payload:sub(1, last - 1) .. tostring(#payload) .. payload:sub(last + 1)
+  end
+  return encode(stats)
+end
+
 local function write_stats(status)
   if status then stats.status = status end
   local now = os.time()
@@ -1383,10 +1408,7 @@ local function write_stats(status)
   local tmp = stats_path .. ".tmp"
   local f = io.open(tmp, "w")
   if f then
-    stats.stats_payload_bytes = 0
-    local payload = json.encode(stats)
-    stats.stats_payload_bytes = #payload
-    payload = json.encode(stats)
+    local payload = encode_stats(stats, json.encode)
     f:write(payload)
     f:write("\n")
     f:close()
@@ -1575,7 +1597,9 @@ local function main()
   write_stats("starting")
   stop_stock()
   os.execute("stty -F " .. shell_quote(tty) .. " 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1")
-  local serial = io.open(tty, "r+b")
+  -- Target Lua 5.1 passes the mode to musl. Close the UART on exec so
+  -- shell helpers and their children cannot keep this descriptor open.
+  local serial = io.open(tty, "r+be")
   if not serial then error("failed to open " .. tty) end
   drain_serial(serial, 2000)
   send_frame(serial, "algo-grin", hex_to_bytes(algo_frame_hex))
@@ -1591,6 +1615,7 @@ local function main()
   local duplicate_proof_relax_window_epoch = os.time()
   local duplicate_proof_relax_window_count = 0
   local buf = {}
+  local partial_since = nil
   local result_no = 0
   local submit_id_to_job = {}
   local last_sent_stratum_job_key = nil
@@ -1780,6 +1805,46 @@ local function main()
     return item
   end
 
+  -- The reader allocates a fresh table for each decoded frame. Keep only
+  -- one contiguous run. Match replies by the pending record's identity.
+  local function observe_adjacent(frame, job, duplicate)
+    local prev = diag_state.adjacent
+    local phase = "unbound"
+    local carry = false
+    if duplicate and prev then
+      local same = #frame == #prev.frame
+      for i = 1, #frame do
+        if frame[i] ~= prev.frame[i] then same = false; break end
+      end
+      if not same then
+        phase = "changed_bytes"
+      elseif prev.generation ~= diag_state.pool_generation or job ~= prev.job then
+        phase = "changed_job"
+      elseif job then
+        carry = true
+        if prev.entry then
+          if prev.reply then phase = prev.reply
+          elseif pending_submit[prev.id] == prev.entry then phase = "pending"
+          else phase = "unresolved" end
+        end
+      end
+    end
+    if duplicate then
+      local key = "adjacent_observed_" .. phase
+      stats[key] = stats[key] + 1
+    end
+    if not carry then
+      diag_state.adjacent = {frame = frame, job = job, generation = diag_state.pool_generation}
+    end
+  end
+
+  local function observe_reply(entry, outcome)
+    local prev = diag_state.adjacent
+    if prev and prev.entry == entry then prev.reply = outcome end
+  end
+
+  -- Legacy policy labels remain stable. A local "pending" record does
+  -- not prove delivery. The tail key can retain it after a pool reply.
   local function duplicate_phase_class(status)
     local normalized = tostring(status or "unknown")
     if normalized == "pending" then return "before_submit" end
@@ -2451,7 +2516,7 @@ local function main()
   end
 
   local function recoverable_resync_type(typ)
-    return false
+    return typ == 0x03
   end
 
   local function crc_resync_bucket(embedded_at)
@@ -2724,6 +2789,7 @@ local function main()
             stats.submit_ok = stats.submit_ok + 1
             ddr_account_event("accepted_by_ddr", 1)
             update_result_signature_status(sjob.result_signature, "accepted")
+            observe_reply(sjob, "accepted")
             if sjob.lane and stats.accepted_by_lane[sjob.lane] then
               stats.accepted_by_lane[sjob.lane] = stats.accepted_by_lane[sjob.lane] + 1
             end
@@ -2737,6 +2803,7 @@ local function main()
             ddr_account_event("rejected_by_ddr", 1)
             ddr_account_event("submit_errors_by_ddr", 1)
             update_result_signature_status(sjob.result_signature, "rejected")
+            observe_reply(sjob, "rejected")
             local msg = "unknown"
             if obj.error then
               if type(obj.error) == "table" then
@@ -2795,10 +2862,38 @@ local function main()
 
     local chunk = serial:read(256)
     if chunk and #chunk > 0 then
+      stats.uart_runtime_rx_bytes = stats.uart_runtime_rx_bytes + #chunk
       for i = 1, #chunk do buf[#buf + 1] = string.byte(chunk, i) end
+    end
+    -- Drain coalesced frames even when the next serial read is empty.
+    -- Bound each pass so the pool and cooling loop regain control.
+    for rx_step = 1, 64 do
+      if #buf < 4 then break end
       while #buf >= 2 and not (buf[1] == 0xff and buf[2] == 0x55) do table.remove(buf, 1) end
-      if #buf >= 4 then
+      if #buf < 4 then break end
+      do
         local need = expected_len(buf[3])
+        if need and #buf < need then
+          -- A short read alone never proves truncation. Require a stalled
+          -- result and two contiguous independently checked status frames.
+          if need ~= 186 then partial_since = nil; break end
+          local stamp = monotonic_ms()
+          partial_since = partial_since or stamp
+          if stamp - partial_since < 1500 then break end
+          local offset
+          for pos = 5, #buf - 15 do
+            local function valid_status(i)
+              return buf[i] == 255 and buf[i+1] == 85 and buf[i+2] == 3
+                and crc_ccitt(buf, i+2, i+5) == buf[i+6]*256 + buf[i+7]
+            end
+            if valid_status(pos) and valid_status(pos+8) then offset = pos; break end
+          end
+          if not offset then break end
+          for _ = 1, offset-1 do table.remove(buf,1) end
+          stats.uart_partial_recoveries = (stats.uart_partial_recoveries or 0) + 1
+          need = 8
+        end
+        partial_since = nil
         if not need then
           table.remove(buf, 1)
         elseif #buf >= need then
@@ -2998,6 +3093,7 @@ local function main()
                 seconds_since_last_work_set = last_work_set_epoch > 0 and (last_result_epoch - last_work_set_epoch) or nil,
                 frame_prefix = hex_range(frame, 1, math.min(32, #frame)),
               }, DIAG_HEAVY_SAMPLE_LIMIT)
+              observe_adjacent(frame, job, stock_adjacent_duplicate)
               if stock_adjacent_duplicate then
                 local now = os.time()
                 local previous_tail_item = diag_state.result_tail_keys[result_diag.stock_tail_key]
@@ -3209,6 +3305,8 @@ local function main()
                           no_store = true,
                         }),
                       }
+                      diag_state.adjacent.id = submit_id
+                      diag_state.adjacent.entry = pending_submit[submit_id]
                       if job.stale_reason then
                         stats.stale_candidate_submits = stats.stale_candidate_submits + 1
                       end

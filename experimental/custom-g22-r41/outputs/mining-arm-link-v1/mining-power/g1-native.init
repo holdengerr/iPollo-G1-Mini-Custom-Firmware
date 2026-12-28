@@ -1,0 +1,6 @@
+#!/bin/sh /etc/rc.common
+# Native boot preference is independent from the installed service's autostart.
+START=99
+boot() {
+    /usr/bin/g1-native boot </dev/null >/dev/null 2>&1 &
+}

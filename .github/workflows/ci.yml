@@ -1,0 +1,54 @@
+name: CI
+# Offline checks only. No job contacts a miner, installs firmware or publishes a release.
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+concurrency: {group: "ci-${{ github.ref }}", cancel-in-progress: true}
+
+jobs:
+  repository:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/ci/check_repo.py .
+      - name: Shell and Python syntax
+        run: |
+          git ls-files -z '*.sh' 'src/openwrt/bin/*' 'src/openwrt/cgi/*' 'src/openwrt/init/*' src/standby/g1power | xargs -0 -n1 sh -c 'case "$(head -c 40 "$0")" in *bash*) bash -n "$0" ;; *lua*) ;; *) sh -n "$0" ;; esac'
+          git ls-files -z '*.py' | xargs -0 python3 -c 'import ast,sys; [ast.parse(open(f,encoding="utf-8").read(),f) for f in sys.argv[1:]]'
+
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with: {repository: holdengerr/iPollo-G1-Mini-Research, path: .research}
+      - uses: ./.github/actions/toolchains
+        with: {arm: 'true', riscv: 'true'}
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -qy lua5.1 qemu-user
+          python3 -m pip install -q --break-system-packages capstone==5.0.7
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          mv .research "$RUNNER_TEMP/research"
+      - run: G1_RESEARCH_REPO="$RUNNER_TEMP/research" python3 tools/ci/run_tests.py --strict
+
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [helpers, native, power, custom]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.14'}
+      - uses: ./.github/actions/toolchains
+        with:
+          arm: ${{ matrix.component != 'power' }}
+          riscv: ${{ matrix.component == 'custom' }}
+          musl: ${{ matrix.component == 'power' }}
+      - name: Build twice and compare with the recorded hashes
+        run: |
+          tools/build.sh ${{ matrix.component }} "$RUNNER_TEMP/one"
+          tools/build.sh ${{ matrix.component }} "$RUNNER_TEMP/two"
+          diff -r "$RUNNER_TEMP/one" "$RUNNER_TEMP/two"

@@ -1,0 +1,385 @@
+/* Separate offline async runtime with rate-limited stock timer3 service. */
+#include <stdbool.h>
+#include <stdint.h>
+#include "async_core.h"
+
+enum {
+    FIFO = 0x4f000480u, UART_STATUS = 0x4f000494u,
+    RESULT_SLOT = 0x4f000208u, READY = 0x41000084u,
+    PROGRESS = 0x41000030u, RUN = 0x41000000u,
+    NONCE_HI = 0x4100008cu, NONCE_LO = 0x41000088u,
+    PROOF = 0x41000100u, RX_READY = 1u, TX_READY = 0x40u,
+    TX_POLL_BUDGET = 0x800000u, MAX_TURNS = 0x1000000u,
+    THERMAL_SAMPLE_INTERVAL = 0x10000u,
+    TIMER3_NOTICE = 0x3de8u, TIMER_CONTROL = 0x4f000020u,
+    TIMER_SERVICE_MASK = 0x4f00002cu, TIMER_PENDING = 0x4f000054u,
+    TIMER_ACK = 0x4f000060u, GPIO_CONTROL = 0x4f000004u,
+    TIMER3_BIT = 8u, GPIO_SELECTOR3_BIT = 0x800u,
+    TIMER3_CHUNK = 1024u, TIMER3_MAX_EVENTS = 512u,
+    MAX_WORK_GENERATIONS = 8u
+};
+
+#ifndef TIMER3_MIN_EVENT_GAP
+#define TIMER3_MIN_EVENT_GAP UINT32_C(0x1000000)
+#endif
+
+#ifndef PROGRESS_SAMPLE_INTERVAL
+#define PROGRESS_SAMPLE_INTERVAL UINT32_C(0x20000)
+#endif
+
+struct runtime_state {
+    struct async_core core;
+    uint8_t input[ASYNC_WORK_BYTES];
+    uint16_t input_count;
+    uint16_t expected_length;
+    uint8_t telemetry[4];
+    uint32_t thermal_counter;
+    bool thermal_hold;
+    bool first_asic_touch;
+    uint32_t timer3_gap_remaining;
+    uint16_t timer3_events;
+    bool timer3_saw_low_after_ack;
+    uint32_t ready_low_turns;
+    uint32_t progress_last;
+    uint16_t progress_samples;
+    bool progress_changed;
+};
+
+__attribute__((section(".seam.session")))
+static struct runtime_state state;
+
+uint32_t d_runtime_endpoint(void);
+
+#ifdef ASYNC_HOSTED
+uint32_t async_host_read32(uint32_t address);
+void async_host_write32(uint32_t address, uint32_t value);
+uint8_t async_host_read8(uint32_t address);
+void async_host_write8(uint32_t address, uint8_t value);
+uint16_t async_host_sensor0(void);
+uint16_t async_host_sensor1(void);
+void async_host_gate_clocks(void);
+static uint32_t read32(uint32_t address) { return async_host_read32(address); }
+static void write32(uint32_t address, uint32_t value) { async_host_write32(address, value); }
+static uint8_t read8(uint32_t address) { return async_host_read8(address); }
+static void write8(uint32_t address, uint8_t value) { async_host_write8(address, value); }
+static uint16_t sensor0(void) { return async_host_sensor0(); }
+static uint16_t sensor1(void) { return async_host_sensor1(); }
+static void gate_clocks(void) { async_host_gate_clocks(); }
+#else
+static uint32_t read32(uint32_t address)
+{
+    return *(volatile const uint32_t *)(uintptr_t)address;
+}
+
+static void write32(uint32_t address, uint32_t value)
+{
+    *(volatile uint32_t *)(uintptr_t)address = value;
+}
+static uint8_t read8(uint32_t address)
+{
+    return *(volatile const uint8_t *)(uintptr_t)address;
+}
+static void write8(uint32_t address, uint8_t value)
+{
+    *(volatile uint8_t *)(uintptr_t)address = value;
+}
+
+static uint16_t sensor0(void) { return ((uint16_t (*)(void))(uintptr_t)0x164c4u)(); }
+static uint16_t sensor1(void) { return ((uint16_t (*)(void))(uintptr_t)0x16674u)(); }
+static void gate_clocks(void) { ((void (*)(void))(uintptr_t)0x16070u)(); }
+#endif
+
+/* The stock timer3 IRQ/foreground MMIO order, translated to polling because
+ * the custom seam masks MIE. This is the same ordered body as dwell v4. */
+static bool timer3_service_once(void)
+{
+    if ((read32(TIMER_PENDING) & TIMER3_BIT) == 0) return false;
+    write32(TIMER_SERVICE_MASK, read32(TIMER_SERVICE_MASK) & 7u);
+    write32(TIMER_ACK, TIMER3_BIT);
+    write8(TIMER3_NOTICE, 1u);
+    write32(TIMER_SERVICE_MASK, read32(TIMER_SERVICE_MASK) | TIMER3_BIT);
+    if (read8(TIMER3_NOTICE) != 0) {
+        write8(TIMER3_NOTICE, 0u);
+        write32(TIMER_CONTROL, 0u);
+        write32(TIMER_CONTROL, 3u);
+        if ((read32(GPIO_CONTROL) & GPIO_SELECTOR3_BIT) != 0)
+            write32(GPIO_CONTROL, read32(GPIO_CONTROL) & ~GPIO_SELECTOR3_BIT);
+        else
+            write32(GPIO_CONTROL, read32(GPIO_CONTROL) | GPIO_SELECTOR3_BIT);
+    }
+    return true;
+}
+
+static bool timer3_step(struct runtime_state *s)
+{
+#ifdef ASYNC_HOSTED
+    volatile unsigned register_only = TIMER3_CHUNK;
+    while (--register_only) { }
+#else
+    unsigned register_only = TIMER3_CHUNK;
+    __asm__ volatile("1: addi %0,%0,-1\n bnez %0,1b" : "+r"(register_only) : : "memory");
+#endif
+    s->timer3_gap_remaining = s->timer3_gap_remaining > TIMER3_CHUNK ?
+        s->timer3_gap_remaining - TIMER3_CHUNK : 0;
+    if ((read32(TIMER_PENDING) & TIMER3_BIT) == 0) {
+        s->timer3_saw_low_after_ack = true;
+        return true;
+    }
+    if (s->timer3_gap_remaining != 0) return true;
+    if (!s->timer3_saw_low_after_ack) {
+        write32(RESULT_SLOT, UINT32_C(0x4dd4fffc));
+        return false;
+    }
+    if (s->timer3_events == TIMER3_MAX_EVENTS) {
+        write32(RESULT_SLOT, UINT32_C(0x4dd4fffd));
+        return false;
+    }
+    if (timer3_service_once()) {
+        ++s->timer3_events;
+        s->timer3_saw_low_after_ack = false;
+        s->timer3_gap_remaining = TIMER3_MIN_EVENT_GAP;
+        /* Keep every ARM word stable while IDLE, including after an ACK.
+         * During RUNNING or ACK_PENDING, also convey progress state. The
+         * 10-bit count is split: high two bits at 15:14, low eight at 7:0. */
+        if (s->core.phase == ASYNC_RUNNING || s->core.phase == ASYNC_ACK_PENDING) {
+            uint32_t base = s->progress_samples == 0 ? UINT32_C(0x4dd40000) :
+                            s->progress_changed ? UINT32_C(0x4dd60000) : UINT32_C(0x4dd50000);
+            write32(RESULT_SLOT, base |
+                    (((uint32_t)s->timer3_events & 0x300u) << 6) |
+                    (((uint32_t)s->core.phase & 3u) << 12) |
+                    ((s->core.generation & 15u) << 8) |
+                    (s->timer3_events & 0xffu));
+        }
+    }
+    return true;
+}
+
+static bool valid_bcd(uint16_t value)
+{
+    for (unsigned shift = 0; shift < 16; shift += 4)
+        if (((value >> shift) & 15u) > 9u) return false;
+    return true;
+}
+
+static bool thermal_ok(void *context)
+{
+    struct runtime_state *s = context;
+    if (++s->thermal_counter != 1u && s->thermal_counter != THERMAL_SAMPLE_INTERVAL)
+        return !s->thermal_hold;
+    s->thermal_counter = 1;
+    uint16_t value = sensor1();
+    if (!valid_bcd(value) || value >= 0x1951u) {
+        s->thermal_hold = true;
+        gate_clocks();
+        return false;
+    }
+    if (value < 0x1650u) s->thermal_hold = false;
+    return !s->thermal_hold;
+}
+
+static uint16_t crc16(const uint8_t *data, unsigned count)
+{
+    uint16_t crc = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (unsigned b = 0; b < 8; ++b)
+            crc = (uint16_t)((crc << 1) ^ ((crc & 0x8000u) ? 0x1021u : 0u));
+    }
+    return crc;
+}
+
+static bool send_bytes(const uint8_t *bytes, unsigned count)
+{
+    unsigned budget = TX_POLL_BUDGET;
+    for (unsigned offset = 0; offset < count;) {
+        if (!budget--) return false;
+        if ((read32(UART_STATUS) & TX_READY) == 0) continue;
+        unsigned batch = count - offset < 64u ? count - offset : 64u;
+        for (unsigned i = 0; i < batch; ++i)
+            write32(FIFO, bytes[offset++]);
+    }
+    return true;
+}
+
+static uint32_t be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static void put32(uint8_t *p, uint32_t value)
+{
+    p[0] = (uint8_t)(value >> 24); p[1] = (uint8_t)(value >> 16);
+    p[2] = (uint8_t)(value >> 8); p[3] = (uint8_t)value;
+}
+
+static bool status_before_run(struct runtime_state *s)
+{
+    uint16_t display = sensor0();
+    if (!valid_bcd(display)) { gate_clocks(); return false; }
+    s->telemetry[0] = (uint8_t)(display >> 8);
+    s->telemetry[1] = (uint8_t)display;
+    s->telemetry[2] = s->telemetry[3] = 0;
+    uint8_t frame[8] = {0xff, 0x55, 3, 0, s->telemetry[0], s->telemetry[1], 0, 0};
+    uint16_t crc = crc16(frame + 2, 4);
+    frame[6] = (uint8_t)(crc >> 8); frame[7] = (uint8_t)crc;
+    return send_bytes(frame, 8);
+}
+
+static bool stage_run(void *context, const uint8_t work[ASYNC_WORK_BYTES])
+{
+    struct runtime_state *s = context;
+    if (!status_before_run(s)) return false;
+    write32(RESULT_SLOT, UINT32_C(0x4dc70000) | (s->core.generation & 0xffffu));
+    if (!s->first_asic_touch) {
+        if (read32(READY) & 1u) return false;
+        s->first_asic_touch = true;
+    }
+    /* Stock work order: four metadata words, 59 descending work words,
+     * final work word, one progress baseline read, then RUN=1. */
+    write32(0x41000090u, be32(work + 0xfe));
+    write32(0x41000094u, be32(work + 0xfa));
+    write32(0x41000028u, be32(work + 0xf6));
+    write32(0x4100002cu, be32(work + 0xf2));
+    for (unsigned i = 0; i < 59; ++i)
+        write32(0x410002e8u - 4u*i, be32(work + 6u + 4u*i));
+    write32(0x410002ecu, (uint32_t)work[4] << 8 | work[5]);
+    s->progress_last = read32(PROGRESS); /* Existing pre-RUN baseline read. */
+    s->ready_low_turns = 0;
+    s->progress_samples = 0;
+    s->progress_changed = false;
+    write32(RUN, 1u);
+    write32(RESULT_SLOT, UINT32_C(0x4dc20000) | (s->core.generation & 0xffffu));
+    return true;
+}
+
+static bool accept_reply(void *context, uint32_t generation)
+{
+    struct runtime_state *s = context;
+    (void)generation;
+    uint8_t frame[8] = {0xff, 0x55, 1, s->core.current[3], 0xa1, 0xa1, 0, 0};
+    uint16_t crc = crc16(frame + 2, 4);
+    frame[6] = (uint8_t)(crc >> 8); frame[7] = (uint8_t)crc;
+    return send_bytes(frame, 8);
+}
+
+static bool ready_once(void *context, bool *ready)
+{
+    struct runtime_state *s = context;
+    *ready = (read32(READY) & 1u) != 0;
+    if (*ready) {
+        write32(RESULT_SLOT, UINT32_C(0x4dc80000) | (s->core.generation & 0xffffu));
+    } else if (++s->ready_low_turns == PROGRESS_SAMPLE_INTERVAL) {
+        /* This is the sole extra ASIC operation versus v2: a stock-used,
+         * sparse 32-bit PROGRESS read after RUN while READY remains low. */
+        uint32_t value = read32(PROGRESS);
+        if (value != s->progress_last) s->progress_changed = true;
+        s->progress_last = value;
+        if (s->progress_samples != UINT16_MAX) ++s->progress_samples;
+        s->ready_low_turns = 0;
+    }
+    return true;
+}
+
+static bool collect(void *context, uint8_t frame[ASYNC_RESULT_BYTES])
+{
+    struct runtime_state *s = context;
+    frame[0] = 0xff; frame[1] = 0x55; frame[2] = 4;
+    frame[3] = s->core.current[3];
+    for (unsigned i = 0; i < 44; ++i) {
+        uint32_t address = i == 0 ? NONCE_HI : i == 1 ? NONCE_LO : PROOF + 4u*(i-2u);
+        put32(frame + 4u + 4u*i, read32(address));
+    }
+    for (unsigned i = 0; i < 4; ++i) frame[180+i] = s->telemetry[i];
+    write32(READY, 0u);
+    uint16_t crc = crc16(frame + 2, 182);
+    frame[184] = (uint8_t)(crc >> 8); frame[185] = (uint8_t)crc;
+    return true;
+}
+
+static bool send_result(void *context, const uint8_t frame[ASYNC_RESULT_BYTES])
+{
+    (void)context;
+    return send_bytes(frame, ASYNC_RESULT_BYTES);
+}
+
+static void event(void *context, uint32_t generation, unsigned code)
+{
+    (void)context;
+    if (code == ASYNC_EVENT_ARM && generation > MAX_WORK_GENERATIONS) return;
+    uint32_t base = code == ASYNC_EVENT_ARM ? 0x4dc10000u :
+                    code == ASYNC_EVENT_RUN ? 0x4dc20000u :
+                    code == ASYNC_EVENT_RESULT ? 0x4dc30000u :
+                    code == ASYNC_EVENT_DONE ? 0x4dc40000u : 0x4dcf0000u;
+    if (code == ASYNC_EVENT_RECEIVED) base = 0x4dc60000u;
+    write32(RESULT_SLOT, base | (generation & 0xffffu));
+}
+
+static void consume_byte(struct runtime_state *s, uint8_t byte)
+{
+    unsigned n = s->input_count;
+    if (n == 0 && byte != 0xff) return;
+    if (n == 1 && byte != 0x55) { s->input_count = 0; return; }
+    if (n == 2) {
+        if (byte == 0) s->expected_length = ASYNC_WORK_BYTES;
+        else if (byte == 5) s->expected_length = ASYNC_ACK_BYTES;
+        else { s->input_count = 0; return; }
+    }
+    s->input[n] = byte;
+    s->input_count = (uint16_t)(n + 1u);
+    if (s->expected_length != 0 && s->input_count == s->expected_length) {
+        if (s->expected_length == ASYNC_WORK_BYTES) {
+            if (s->core.generation < MAX_WORK_GENERATIONS)
+                (void)async_accept_work(&s->core, s->core.generation + 1u, s->input);
+        }
+        else
+            (void)async_accept_ack(&s->core, s->input);
+        s->input_count = s->expected_length = 0;
+    }
+}
+
+void seam_layout_entry_c(void)
+{
+    if (d_runtime_endpoint() != UINT32_C(0x5b95fcd3)) {
+        write32(RESULT_SLOT, 0x4dcffffeu);
+        return;
+    }
+    uint32_t *clear = (uint32_t *)&state;
+    for (unsigned i = 0; i < sizeof(state)/sizeof(uint32_t); ++i) clear[i] = 0;
+    state.timer3_saw_low_after_ack = true;
+    state.thermal_hold = *(volatile const uint8_t *)(uintptr_t)0x6de4u != 0;
+    struct async_ops ops;
+    ops.context = &state;
+    ops.stage_run = stage_run;
+    ops.work_accept_reply = accept_reply;
+    ops.ready = ready_once;
+    ops.collect = collect;
+    ops.send = send_result;
+    ops.thermal_ok = thermal_ok;
+    ops.event = event;
+    async_init(&state.core, &ops);
+    for (uint32_t turn = 0; turn < MAX_TURNS; ++turn) {
+        if (state.core.phase == ASYNC_FAULT) break;
+        if (state.core.phase == ASYNC_IDLE && state.core.generation == MAX_WORK_GENERATIONS) {
+            write32(RESULT_SLOT, 0x4dcffffbu);
+            for (;;) __asm__ volatile("" : : : "memory");
+        }
+        if (state.core.phase != ASYNC_RUNNING && (turn & 0xffffu) == 0 && !thermal_ok(&state)) {
+            write32(RESULT_SLOT, 0x4dcffffdu);
+            break;
+        }
+        /* Drain a bounded UART burst before the asynchronous READY sample,
+         * matching the original receive handler's FIFO-drain behavior. */
+        for (unsigned rx = 0; rx < 64u; ++rx) {
+            if (state.core.phase == ASYNC_FAULT) break;
+            if ((read32(UART_STATUS) & RX_READY) == 0) break;
+            consume_byte(&state, (uint8_t)read32(FIFO));
+        }
+        if (state.core.phase == ASYNC_RUNNING && !async_poll_once(&state.core)) break;
+        if (!timer3_step(&state)) {
+            if (state.core.generation != 0) gate_clocks();
+            for (;;) __asm__ volatile("" : : : "memory");
+        }
+    }
+    write32(RESULT_SLOT, state.core.phase == ASYNC_FAULT ? 0x4dcffffdu : 0x4dcffffcu);
+    for (;;) __asm__ volatile("" : : : "memory");
+}

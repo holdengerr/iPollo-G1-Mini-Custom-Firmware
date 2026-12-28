@@ -1,0 +1,57 @@
+--- PR22/current-host
++++ stale-cap-v1
+@@ -1,5 +1,6 @@
+ #!/usr/bin/lua
+ -- Separately versioned, longer-window stock-style asynchronous work host. Offline only.
++-- Adds an aggregate retained stale-pool-reply raw-byte ceiling.
+ -- Requires exclusive UART/I2C ownership and an externally qualified health hook.
+ local json = require "luci.json"
+ local tty = assert(arg[1], "tty required")
+@@ -13,6 +14,10 @@
+ local bounded_reader = arg[8] -- asserted in main; selftest uses this slot for a fixture
+ assert(max_work and max_work == math.floor(max_work) and max_work >= 1 and max_work <= 1024, "explicit reviewed host cap below 16-bit generation rollover")
+ assert(max_seconds and max_seconds > 0 and max_seconds <= 14400)
++local stale_raw_cap = tonumber(os.getenv("G1_STALE_REPLY_RAW_CAP_BYTES") or "32768")
++assert(stale_raw_cap and stale_raw_cap == math.floor(stale_raw_cap) and
++       stale_raw_cap >= 0 and stale_raw_cap <= 65536,
++       "invalid stale pool reply raw-byte cap")
+ local ACK = string.char(0xff,0x55,5,0,0xa5,0xa5,0xbb,0x81)
+ local A4 = string.char(0xff,0x55,2,0,0xa4,0xa4,0xc9,0xbc)
+ local A4_REPLY = string.char(0xff,0x55,3,0,0xa4,0xa4,0xbf,0x08)
+@@ -397,6 +402,10 @@
+                 " && test \"$(ls -ld "..q(run_dir)..
+                 " | awk '{print $1}')\" = drwx------"),
+          "private run directory owner/mode required")
++  local existing_pool_replies=output("for p in "..q(run_dir).."/pool-stale-reply-*.bin "..
++       q(run_dir).."/pool-ok-reply-*.bin; do "..
++       "if [ -e \"$p\" ] || [ -L \"$p\" ]; then printf x; break; fi; done; printf y")
++  assert(existing_pool_replies=="y", "preexisting per-ID pool reply receipts or scan failure; aggregate budget unknown")
+   RUN_DIR=run_dir
+   local ledger_helper=assert(os.getenv("G1_EPOCH_LEDGER_HELPER"),"ledger helper required")
+   ledger_supervisor=assert(os.getenv("G1_EPOCH_LEDGER_SUPERVISOR"),"bounded ledger supervisor required")
+@@ -437,6 +446,7 @@
+   local final_arm_word=nil
+   local pending={}; local seen={}; local pool_reconnect_count=0
+   local raw_ok_count=0; local raw_ok_bytes=0
++  local stale_raw_bytes=0; local stale_raw_count=0
+   local reissue_pending=nil; local acknowledged_prior_hash=nil; local prior_ack_attempts=0
+   local function only_completed_submit_accepts(lines)
+     -- This check is deliberately narrower than "no job method". A partial
+@@ -532,8 +542,17 @@
+           local stale_reply_sha=nil
+           if reply_class=="stale-32503" then
+             assert(id:match("^%d+$"),"stale reply submit ID shape")
++            local incoming_bytes=#line+1
++            if incoming_bytes>stale_raw_cap-stale_raw_bytes then
++              emit({event="stale_pool_reply_capture_cap",monotonic_ns=mono(),submit_id=id,
++                    saved_bytes=stale_raw_bytes,saved_count=stale_raw_count,
++                    incoming_bytes=incoming_bytes,cap_bytes=stale_raw_cap})
++              error("stale pool reply raw aggregate cap exceeded; delivery state unknown")
++            end
+             local raw_path=run_dir.."/pool-stale-reply-"..id..".bin"
+             file(raw_path,line.."\n")
++            stale_raw_bytes=stale_raw_bytes+incoming_bytes
++            stale_raw_count=stale_raw_count+1
+             stale_reply_sha=sha(raw_path)
+           end
+           assert(ledger_call(ledger_helper,ledger_path,"reply",epoch_id,id,reply_class)=="ok",

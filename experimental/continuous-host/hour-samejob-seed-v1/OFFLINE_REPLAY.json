@@ -1,0 +1,20 @@
+[
+  {
+    "case": "same_job_two_valid_duplicate",
+    "work_frames": 3,
+    "unique_seeds": 3,
+    "pool_accepted": 2,
+    "quarantined": [
+      "duplicate_result"
+    ]
+  },
+  {
+    "case": "cross_job_ambiguous",
+    "work_frames": 2,
+    "unique_seeds": 2,
+    "pool_accepted": 1,
+    "quarantined": [
+      "ambiguous_generation"
+    ]
+  }
+]

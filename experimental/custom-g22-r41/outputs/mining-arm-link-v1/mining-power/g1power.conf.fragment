@@ -1,0 +1,6 @@
+# Replace only the corresponding settings in the original /etc/g1power.conf.
+# Retain Claude's remaining profile and cooling settings.
+STARTUP=standby
+MINER_START="/usr/bin/g1-native launch"
+MINER_STOP="/usr/bin/g1-native release"
+MINER_PROC=g1-engine

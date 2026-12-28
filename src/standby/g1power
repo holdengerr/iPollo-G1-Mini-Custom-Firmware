@@ -1,0 +1,125 @@
+#!/bin/sh
+# g1power stop|start|restart|release|owner [original|FILE]|status|startup [mining|standby]|boot
+# Mining, standby and back, without a Linux reboot. Settings: /etc/g1power.conf. State and logs are in /tmp.
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CONF=${G1CONF:-/etc/g1power.conf}; CTL=${G1CTL:-/usr/bin/g1ctl}
+STATS=/tmp/custom-miner-stats.json        # one left by the last miner would look like a hung one to the guard
+JSON=/tmp/g1-power.json; LOG=/tmp/g1-power.log; LOCK=/tmp/g1-power.lock; PIDF=/tmp/g1-power.pid; BUSY=/tmp/g1-power.busy
+CORE_MV=860; COOL=1300; LIMIT=1450; FANS=0; MODE=reset; STARTUP=mining
+MINER_START="/etc/init.d/custom-miner start"; MINER_STOP="/etc/init.d/custom-miner stop"; MINER_PROC=g1m-miner-supervisor
+MINER_RC=/etc/init.d/custom-miner       # enabled and disabled by `startup`
+[ -f "$CONF" ] && . "$CONF"
+# Another miner until the next reboot, without a flash write. Chosen with `owner FILE`.
+OWNF=/tmp/g1-owner.conf; OWNER=original
+[ -f $OWNF ] && . $OWNF
+up() { cut -d. -f1 /proc/uptime; }
+running() { grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$1/status" 2>/dev/null; }   # an unreaped child has ended
+alive() { [ -s "$1" ] && running "$(cat "$1")"; }
+mining() { pidof "$MINER_PROC" >/dev/null; }
+state() { sed -n 's/.*"state":"\([A-Z_]*\)".*/\1/p' $JSON 2>/dev/null; }
+say() { echo "$(cut -d' ' -f1 /proc/uptime) $*" | tee -a $LOG; }
+fault() { say "FAULT $*"; [ "$(state)" = FAULT ] || echo "{\"state\":\"FAULT\",\"uptime\":$(up),\"note\":\"$*\"}" >$JSON; return 1; }
+uart_free() { for f in /proc/[0-9]*/fd/*; do [ "$(readlink "$f" 2>/dev/null)" = /dev/ttyS1 ] && return 1; done; return 0; }
+bound() { # seconds command... : a hook that hangs must not hang the stop
+  n=$1; shift; "$@" </dev/null >/dev/null 2>&1 & h=$!; i=0
+  while running $h; do i=$((i + 1)); [ $i -gt "$n" ] && { kill -9 $h; say "hook timed out: $*"; return 1; }; sleep 1; done
+  wait $h; }
+trim() { [ -f $LOG ] && [ "$(wc -c <$LOG)" -gt 262144 ] && { tail -n 1000 $LOG >$LOG.t; mv $LOG.t $LOG; }; }
+wait_for() { # seconds states...
+  end=$(($(up) + $1)); shift
+  while [ "$(up)" -lt "$end" ]; do
+    s=$(state); for w in "$@"; do [ "$s" = "$w" ] && return 0; done
+    [ "$s" = FAULT ] && return 1; sleep 1
+  done; return 1; }
+
+do_stop() { # core_mv mode states-that-count-as-done...
+  alive $PIDF && { say "already $(state)"; return 0; }
+  mv=$1; mode=$2; shift 2
+  rm -f $JSON
+  $CTL fan 0 1000 >/dev/null
+  mining && say "stopping mining"
+  bound 20 $MINER_STOP
+  i=0; until uart_free; do
+    i=$((i + 1)); [ $i -eq 15 ] && mining && { say "miner kept the UART, killed"; kill -9 $(pidof "$MINER_PROC"); }
+    [ $i -gt 20 ] && { fault "miner did not exit"; return 1; }; sleep 1
+  done
+  $CTL known >/dev/null 2>&1 || $CTL load >>$LOG 2>&1 || { fault "G22 does not run a known application"; return 1; }
+  # The service stop also ends the tach reader, which standby still wants.
+  pidof custom-fantach >/dev/null || /usr/bin/custom-fantach </dev/null >/dev/null 2>&1 &
+  $CTL standby "$mv" $COOL $LIMIT $FANS "$mode" </dev/null >>$LOG 2>&1 &
+  echo $! >$PIDF
+  wait_for 120 "$@" || { fault "standby not reached: $(state)"; return 1; }
+  say "compute stopped, state $(state)"; }
+
+end_standby() { # leaves both clocks held, the core verified at 1060 mV, fans at 100 % and the UART free
+  p=$(cat $PIDF); kill -TERM "$p"
+  i=0; while running "$p"; do i=$((i + 1)); [ $i -gt 60 ] && { fault "standby did not end"; return 1; }; sleep 1; done
+  rm -f $PIDF
+  [ "$(state)" = STARTING ] || { fault "not safe to start: $(state)"; return 1; }; }
+
+do_release() { # hands a verified, held ASIC to a program that g1power does not start
+  alive $PIDF || do_stop 1060 hold COOLING_DOWN STANDBY || return 1
+  end_standby && $CTL hold >>$LOG 2>&1 || { fault "not verified for release"; return 1; }     # also disarms the restart timers a reload armed
+  killall custom-fantach 2>/dev/null; rm -f $STATS
+  echo "{\"state\":\"RELEASED\",\"uptime\":$(up)}" >$JSON; say "released, no miner started"; }
+
+do_owner() {
+  case "$1" in '') echo "$OWNER"; return 0 ;; esac
+  # The change is safe only while nothing mines and standby holds the ASIC.
+  { mining || ! alive $PIDF; } && { echo "needs STANDBY"; return 1; }
+  if [ "$1" = original ]; then rm -f $OWNF; say "miner is now original"; return 0; fi
+  for k in OWNER MINER_START MINER_STOP MINER_PROC; do [ "$(grep -c "^$k=" "$1")" = 1 ] || { echo "needs one $k"; return 2; }; done
+  grep -qvE '^(OWNER=[a-z0-9-]+|MINER_PROC=[A-Za-z0-9_.-]+|MINER_(START|STOP)="/[A-Za-z0-9_./ -]+")$' "$1" && { echo "bad line in $1"; return 2; }
+  cp "$1" $OWNF.t && chmod 600 $OWNF.t && mv $OWNF.t $OWNF && . $OWNF && say "miner is now $OWNER until reboot"; }
+
+do_start() {
+  mining && alive $PIDF && { say "refused: a miner process outlived its stop"; return 1; }
+  mining && { say "already MINING"; return 0; }
+  [ "$(state)" = RELEASED ] && { do_stop 1060 hold COOLING_DOWN STANDBY || return 1; }     # someone else had it: verify again
+  if alive $PIDF; then end_standby || return 1; fi
+  if [ "$(state)" = FAULT ]; then            # asked for by a person: rebuild a verified state first
+    say "recovering from FAULT"; $CTL fan 0 1000 >/dev/null
+    { $CTL load && $CTL core-up; } >>$LOG 2>&1 || { fault "recovery failed"; return 1; }
+  fi
+  rm -f $PIDF $STATS; killall custom-fantach 2>/dev/null
+  say "starting mining"
+  bound 60 $MINER_START || { fault "miner start"; return 1; }
+  sleep 2; mining || { fault "miner exited"; return 1; }
+  echo "{\"state\":\"MINING\",\"owner\":\"$OWNER\",\"uptime\":$(up)}" >$JSON; say "mining service running"; }
+
+do_status() {
+  busy=false; alive $BUSY && busy=true
+  raw=$(cat $JSON 2>/dev/null); s=$(state)
+  if mining && [ $busy = false ] && ! alive $PIDF; then s=MINING; raw='{"state":"MINING"}'
+  elif [ -z "$s" ]; then s=IDLE; [ $busy = true ] && s=STOPPING; raw='{}'
+  elif [ $busy = false ] && [ "$s" != FAULT ] && [ "$s" != RELEASED ] && ! alive $PIDF; then s=FAULT; raw='{"note":"nothing is supervising the ASIC"}'; fi
+  bus=$(cat /tmp/g1-bus.json 2>/dev/null); guard=$(cat /tmp/g1-guard.json 2>/dev/null)
+  alive /var/run/g1-guard.pid || guard=
+  echo "{\"api\":1,\"state\":\"$s\",\"busy\":$busy,\"startup\":\"$STARTUP\",\"owner\":\"$OWNER\",\"detail\":$raw,\"regulator_bus\":${bus:-null},\"guard\":${guard:-null}}"; }
+
+do_startup() {
+  case "$1" in '') echo "$STARTUP"; return 0 ;; mining|standby) ;; *) return 2 ;; esac
+  [ "$1" = "$STARTUP" ] && [ -f "$CONF" ] && { echo "$1"; return 0; }     # no flash write for no change
+  grep -v '^STARTUP=' "$CONF" 2>/dev/null >"$CONF.t"; echo "STARTUP=$1" >>"$CONF.t"; mv "$CONF.t" "$CONF"
+  if [ "$1" = mining ]; then $MINER_RC enable; else $MINER_RC disable; fi
+  echo "$1"; }
+
+case "$1" in
+  status) do_status; exit 0 ;;
+  startup) do_startup "$2"; exit $? ;;
+  boot) [ "$STARTUP" = standby ] || exit 0 ;;
+  owner) [ -z "$2" ] && { do_owner; exit 0; } ;;
+  stop|start|restart|release) ;;
+  *) echo "usage: g1power stop|start|restart|release|owner [original|FILE]|status|startup [mining|standby]|boot"; exit 2 ;;
+esac
+exec 9>$LOCK; flock -n 9 || { echo busy; exit 3; }
+echo $$ >$BUSY; trap 'rm -f $BUSY' EXIT; trap '' HUP PIPE; trim
+[ -n "$2" ] && [ "$1" != owner ] && say "$1 requested by $2"
+case "$1" in
+  stop|boot) do_stop $CORE_MV $MODE COOLING_DOWN STANDBY 9>&- ;;
+  start) do_start 9>&- ;;
+  release) do_release 9>&- ;;
+  owner) do_owner "$2" ;;
+  # The rail is left alone: the ASIC is held, checked, and handed straight back.
+  restart) { alive $PIDF || do_stop 1060 hold COOLING_DOWN STANDBY; } 9>&- && do_start 9>&- ;;
+esac

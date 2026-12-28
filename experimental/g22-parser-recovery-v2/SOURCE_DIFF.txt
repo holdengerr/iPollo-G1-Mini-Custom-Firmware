@@ -1,0 +1,85 @@
+--- PR21/async_runtime.c
++++ v2/async_runtime.c
+@@ -39,6 +39,7 @@
+     uint8_t input[ASYNC_WORK_BYTES];
+     uint16_t input_count;
+     uint16_t expected_length;
++    uint8_t input_phase;
+     uint8_t partial_work_defer_turns;
+     uint8_t telemetry[4];
+     uint32_t thermal_counter;
+@@ -424,20 +425,72 @@
+         write32(RESULT_SLOT, UINT32_C(0x4de10000) | (generation & 0xffffu));
+ }
+ 
++/* Locate the earliest possible next work frame in the completed candidate.
++ * The common no-prefix path leaves CRC checking to async_accept_work, avoiding
++ * a second full-frame CRC on every valid work command. */
++static unsigned next_work_prefix(const struct runtime_state *s)
++{
++    for (unsigned begin = 1; begin < ASYNC_WORK_BYTES; ++begin) {
++        unsigned left = ASYNC_WORK_BYTES - begin;
++        if (s->input[begin] != 0xffu ||
++            (left >= 2u && s->input[begin + 1u] != 0x55u) ||
++            (left >= 3u && s->input[begin + 2u] != 0u))
++            continue;
++        return begin;
++    }
++    return 0;
++}
++
++static void retain_work_prefix(struct runtime_state *s, unsigned begin)
++{
++    unsigned left = ASYNC_WORK_BYTES - begin;
++    for (unsigned i = 0; i < left; ++i)
++        s->input[i] = s->input[begin + i];
++    s->input_count = (uint16_t)left;
++    s->expected_length = left >= 3u ? ASYNC_WORK_BYTES : 0u;
++    s->input_phase = (uint8_t)s->core.phase;
++}
++
+ static void consume_byte(struct runtime_state *s, uint8_t byte)
+ {
+     unsigned n = s->input_count;
++    /* READY can advance RUNNING to ACK_PENDING between UART drain turns.
++     * Never interpret an ACK as continuation of a prior work prefix. */
++    if (n != 0u && s->input_phase != (uint8_t)s->core.phase) {
++        s->input_count = s->expected_length = 0;
++        n = 0;
++    }
+     if (n == 0 && byte != 0xff) return;
+-    if (n == 1 && byte != 0x55) { s->input_count = 0; return; }
++    if (n == 0) s->input_phase = (uint8_t)s->core.phase;
++    if (n == 1 && byte != 0x55) {
++        s->input_count = byte == 0xffu ? 1u : 0u;
++        s->expected_length = 0;
++        return;
++    }
+     if (n == 2) {
+         if (byte == 0) s->expected_length = ASYNC_WORK_BYTES;
+         else if (byte == 5) s->expected_length = ASYNC_ACK_BYTES;
+-        else { s->input_count = 0; return; }
++        else {
++            s->input_count = byte == 0xffu ? 1u : 0u;
++            s->expected_length = 0;
++            return;
++        }
+     }
+     s->input[n] = byte;
+     s->input_count = (uint16_t)(n + 1u);
+     if (s->expected_length != 0 && s->input_count == s->expected_length) {
+         if (s->expected_length == ASYNC_WORK_BYTES) {
++            unsigned begin = 0;
++            if (s->core.phase != ASYNC_ACK_PENDING && s->core.phase != ASYNC_FAULT)
++                begin = next_work_prefix(s);
++            /* Only a candidate containing a possible new frame needs the
++             * extra CRC. Otherwise preserve the original core's validation. */
++            if (begin != 0u &&
++                crc16(s->input + 2, ASYNC_WORK_BYTES - 4) !=
++                    ((uint16_t)s->input[258] << 8 | s->input[259])) {
++                retain_work_prefix(s, begin);
++                return;
++            }
+             if (s->core.generation < MAX_WORK_GENERATIONS) {
+                 /* At the complete replacement boundary, service an already
+                  * ready old proof before staging work that overwrites it.

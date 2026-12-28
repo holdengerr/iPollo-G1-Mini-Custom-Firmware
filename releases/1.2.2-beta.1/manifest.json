@@ -1,0 +1,87 @@
+{
+  "version": "1.2.2-beta.1",
+  "miner_version": "G1M-1.2.2-beta.1",
+  "compatibility_tag": "stock-host-h3-mini-g22",
+  "default_network_mode": "dhcp",
+  "build_date_utc": "2026-12-12T20:50:00Z",
+  "git_commit": "c9fa91c",
+  "artifacts": [
+    {
+      "name": "G1M-1.2.2-beta.1-rootfs.squashfs",
+      "sha256": "d2f906cddfc51267ccf39b416044be427b7b4f8011bf36881ab15fc786f7fdd1",
+      "size": 6914048
+    },
+    {
+      "name": "G1M-1.2.2-beta.1.img",
+      "sha256": "e89c254788ea1832b6a22da619bf78941d2418495dbed78f192b9920c96ef777",
+      "size": 25788416
+    },
+    {
+      "name": "G1M-1.2.2-beta.1.img.gz",
+      "sha256": "fb1c3211e5c29802801bdd66bd9cf1c24a1cabcb12d07f9f7cbf0eda7d4f3ee0",
+      "size": 9732794
+    }
+  ],
+  "safe_profile": {
+    "id": "stable-1872-v1080",
+    "label": "Stable 1872 MHz / Vddr 1300 / Vcore 1080"
+  },
+  "balanced_profile": {
+    "id": "perf-2004-v1080",
+    "label": "Performance 2004 MHz / Vddr 1300 / Vcore 1080"
+  },
+  "experimental_profile": {
+    "id": "exp-2100-vddr1480-vcore1060",
+    "label": "Experimental 2100 MHz / Vddr 1480 / Vcore 1060"
+  },
+  "source_tag": "v1.2.2-beta.1",
+  "base_tag": "v1.2.1",
+  "runtime_variant": "route-v2 plus bounded UART drain and status recovery",
+  "runtime_sha256": "3953143174c71eea25b6b7571fe5b396e045f0300e7142a71919ee097ac5155c",
+  "hardware_runs": [
+    {
+      "mhz": 2100,
+      "seconds": 1210.95,
+      "samples": 60,
+      "accepted_per_min": 1.9324,
+      "zero_temp_samples": 0,
+      "peak_c": 59.13,
+      "min_rpm": 2475,
+      "accepted": 39,
+      "rejected": 0,
+      "uart_result_frames": 43,
+      "uart_result_acks": 43,
+      "uart_status_frames": 237,
+      "uart_runtime_rx_bytes": 31224,
+      "work_sets_sent": 50,
+      "duplicate_result_frames": 4,
+      "uart_result_nacks": 85,
+      "crc_resync_recovered_frames": 25,
+      "uart_partial_recoveries": 2,
+      "stratum_reconnects": 0,
+      "submit_error": 0
+    },
+    {
+      "mhz": 1872,
+      "seconds": 1200.57,
+      "samples": 60,
+      "accepted_per_min": 2.099,
+      "zero_temp_samples": 0,
+      "peak_c": 57.81,
+      "min_rpm": 2500,
+      "accepted": 42,
+      "rejected": 0,
+      "uart_result_frames": 44,
+      "uart_result_acks": 44,
+      "uart_status_frames": 233,
+      "uart_runtime_rx_bytes": 21343,
+      "work_sets_sent": 50,
+      "duplicate_result_frames": 2,
+      "uart_result_nacks": 45,
+      "crc_resync_recovered_frames": 27,
+      "uart_partial_recoveries": 3,
+      "stratum_reconnects": 0,
+      "submit_error": 0
+    }
+  ]
+}

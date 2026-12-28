@@ -369,17 +369,17 @@ static int write_text_file(const char *path, const char *text) {
 
 static int read_gpio_value(int gpio) {
   char path[80];
-  char buf[4] = {0, 0, 0, 0};
-  int fd;
+  char buf[3];
   snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", gpio);
-  fd = open(path, O_RDONLY);
+  int fd = open(path, O_RDONLY);
   if (fd < 0) return -1;
-  if (read(fd, buf, 3) < 0) {
-    close(fd);
+  ssize_t n = read(fd, buf, sizeof(buf));
+  int closed = close(fd);
+  /* Linux GPIO sysfs emits a single digit and newline. Preserve unknown
+   * on short or malformed input instead of reporting a false low. */
+  if (closed || n != 2 || buf[1] != '\n' || (buf[0] != '0' && buf[0] != '1'))
     return -1;
-  }
-  close(fd);
-  return atoi(buf);
+  return buf[0] - '0';
 }
 
 static void stock_gpio_probe_prep(void) {

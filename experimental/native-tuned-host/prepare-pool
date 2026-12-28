@@ -1,0 +1,73 @@
+#!/bin/sh
+# Before takeover only. Use the installed miner's pool, never a supplied
+# endpoint. Do not invoke g1m-config pool-json (it may initialize settings).
+set +x
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+unset LUA_INIT LUA_PATH LUA_CPATH
+umask 077
+ulimit -c 0
+[ "$(id -u)" = 0 ]
+# Caller first checks root-owned 0700 RAM directory with g1-tuned-probe.
+dir=/var/run/g1-tuned
+[ ! -L "$dir" ] && [ -d "$dir" ] || exit 1
+/tmp/g1-native-graphs11/g1-tuned-probe owned "$dir" 700
+cd "$dir"
+tmp=$(mktemp ./pool.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+mode=legacy
+if [ -x /usr/bin/g1m-config ]; then mode=core; fi
+lua - "$mode" >"$tmp" 2>/dev/null <<'LUA'
+local core=arg[1]=="core"
+local function get(key,default)
+    local f=assert(io.popen("uci -q get "..key.." 2>/dev/null"))
+    local s=f:read("*a")
+    f:close()
+    if s=="" or s=="\n" then return assert(default) end
+    assert(s:sub(-1)=="\n")
+    s=s:sub(1,-2)
+    if not core then s=s:match("^%s*(.-)%s*$") end
+    assert(not s:find('[^ -~]') and not s:find('["\\]'))
+    return s
+end
+assert(get(core and "g1m.core.pool_coin" or "cgminer.default.select_coin","grin")=="grin")
+local prefix=core and "g1m.core.grin_pool_" or "cgminer.default.grin_pool1"
+local url=get(prefix.."url"):gsub("^stratum%+tcp://",""):gsub("/$","")
+local host,port=url:match("^([%w%.%-]+):(%d+)$")
+if not host then host,port=url:match("^([%w%.%-]+)$"),"3030" end
+assert(host and #host<=253 and host:match("^%w") and #port<=5 and tonumber(port)>0 and tonumber(port)<=65535)
+local function ipv4(s)
+    if not s or not s:match("^%d+%.%d+%.%d+%.%d+$") then return end
+    for part in s:gmatch("%d+") do
+        if #part>3 or part:match("^0%d") or tonumber(part)>255 then return end
+    end
+    local first=tonumber(s:match("^%d+"))
+    if first>0 and first<224 then return s end
+end
+local ip=ipv4(host)
+if not ip then
+    assert(host:find("%a"))
+    local f=assert(io.popen("nslookup "..host.." 2>/dev/null"))
+    local answer=false
+    for line in f:lines() do
+        if line:match("^Name:") then answer=true end
+        if answer and not ip then
+            ip=ipv4(line:match("^Address%s*%d*:%s+([^%s]+)"))
+        end
+    end
+    f:close()
+    assert(ip)
+end
+local user=get(prefix.."user")
+local pass=get(prefix..(core and "password" or "pw"),"x")
+assert(#user>0 and #user<=256 and #pass<=128)
+assert(io.write(table.concat({"g1-pool-v1",ip,tostring(tonumber(port)),user,pass,"g1-tuned/1",""},"\0")))
+assert(io.flush())
+LUA
+[ -s "$tmp" ]
+# Atomic no-replace publish. Never silently reuse an earlier approval.
+[ ! -e pool.approved ] && [ ! -L pool.approved ] || exit 1
+chmod 400 "$tmp"
+ln "$tmp" pool.approved
