@@ -1,0 +1,27 @@
+1. Host display average / 0.85 against the hardware counter
+   19 runs, mean -0.16%, range -1.38% to +0.58%
+2. No-change test: neighbouring blocks of the same run, same setting. Any 'better' is false
+    5 min blocks: 10 of 126 one-sided tests false, 7.9% (target 5%)
+   10 min blocks: 3 of 56 one-sided tests false, 5.4% (target 5%)
+   15 min blocks: 2 of 26 one-sided tests false, 7.7% (target 5%)
+3. Real noise with a gain added: how often the planned test finds it
+   true gain  0%,  89 min per arm: found 5%
+   true gain  1%,  89 min per arm: found 83%
+   true gain  2%,  23 min per arm: found 86%
+   true gain  5%,  10 min per arm: found 100%
+4. Would shares alone have misled? Choose on the first ten July runs, then look at the later matched runs
+   most shares first: 2112/315/1480/1060  most graphs first: 2100/314/1480/1060
+    2088/315/1480/1060 first: shares/h 94±14 graphs/s 1.6584±0.0081 | later: not run
+    2100/315/1480/1060 first: shares/h 116±9 graphs/s 1.6640±0.0047 | later: shares/h 130±11 graphs/s 1.6697±0.0053 resets/min 1.39±0.14
+    2112/315/1480/1060 first: shares/h 138±17 graphs/s 1.6613±0.0081 | later: shares/h 118±5 graphs/s 1.6616±0.0025 resets/min 1.78±0.08
+    2100/314/1480/1060 first: shares/h 125±11 graphs/s 1.6704±0.0057 | later: not run
+    2100/316/1480/1060 first: shares/h 128±11 graphs/s 1.6653±0.0057 | later: not run
+   engine on the first ten, limits widened to include 2112: hold 2100/315/1480/1060
+   engine on all 19, limits widened: hold 2100/315/1480/1060
+5. Shares alone: chance that the better of two equal settings looks at least 5 % better after 30 minutes
+   78%
+6. Wall power each slower profile must beat to match the installed one on graphs per Wh (not a measurement)
+    1848/277/?/? speed -7.1%, must draw under 94.8 W
+    1872/280/?/? speed -6.7%, must draw under 95.1 W
+    1896/284/?/? speed -5.4%, must draw under 96.5 W
+    2088/315/1480/1060 speed -0.4%, must draw under 101.6 W
