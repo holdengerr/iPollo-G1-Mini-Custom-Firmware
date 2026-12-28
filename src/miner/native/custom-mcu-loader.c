@@ -197,7 +197,7 @@ static int prepare_image(struct fw_image *img, const char *bin, const char *txt,
   code_off = app_layout ? (img->map.code_start - img->map.data_start) : 0;
   data_off = app_layout ? 0 : (img->map.data_start - img->map.code_start);
 
-  if ((code_size & 3) || (data_size & 3) ||
+  if (!code_size || !data_size || (code_size & 3) || (data_size & 3) ||
       (size_t)code_off + code_size > img->len ||
       (size_t)data_off + data_size > img->len) {
     fprintf(stderr, "invalid image layout for %s\n", bin);
@@ -417,12 +417,12 @@ static int led_reset_pulse(int bus) {
   return 0;
 }
 
-static int crcs_match(struct mcu *m, const struct fw_image *app, const struct fw_image *loader) {
+static int compare_crcs(struct mcu *m, const struct fw_image *app, const struct fw_image *loader) {
   uint32_t a0 = 0, a1 = 0, l0 = 0, l1 = 0;
-  if (mcu_read(m, REG_APP_CODE_CRC, &a0) < 0) { set_failure("crc-read-app-code errno=%d", errno); return 0; }
-  if (mcu_read(m, REG_APP_DATA_CRC, &a1) < 0) { set_failure("crc-read-app-data errno=%d", errno); return 0; }
-  if (mcu_read(m, REG_LOADER_CODE_CRC, &l0) < 0) { set_failure("crc-read-loader-code errno=%d", errno); return 0; }
-  if (mcu_read(m, REG_LOADER_DATA_CRC, &l1) < 0) { set_failure("crc-read-loader-data errno=%d", errno); return 0; }
+  if (mcu_read(m, REG_APP_CODE_CRC, &a0) < 0) { set_failure("crc-read-app-code errno=%d", errno); return -1; }
+  if (mcu_read(m, REG_APP_DATA_CRC, &a1) < 0) { set_failure("crc-read-app-data errno=%d", errno); return -1; }
+  if (mcu_read(m, REG_LOADER_CODE_CRC, &l0) < 0) { set_failure("crc-read-loader-code errno=%d", errno); return -1; }
+  if (mcu_read(m, REG_LOADER_DATA_CRC, &l1) < 0) { set_failure("crc-read-loader-data errno=%d", errno); return -1; }
   printf("crc live app_code=0x%08x app_data=0x%08x loader_code=0x%08x loader_data=0x%08x\n",
          a0, a1, l0, l1);
   printf("crc want app_code=0x%08x app_data=0x%08x loader_code=0x%08x loader_data=0x%08x\n",
@@ -436,7 +436,11 @@ static int crcs_match(struct mcu *m, const struct fw_image *app, const struct fw
   return 0;
 }
 
-static int try_load_after_stock_reset(int bus_override, const struct fw_image *app,
+static int crcs_match(struct mcu *m, const struct fw_image *app, const struct fw_image *loader) {
+  return compare_crcs(m, app, loader) == 1;
+}
+
+static int try_load_after_stock_reset(struct mcu *selected, int bus_override, const struct fw_image *app,
                                       const struct fw_image *loader) {
   int start = bus_override >= 0 ? bus_override : 0;
   int end = bus_override >= 0 ? bus_override : 2;
@@ -486,7 +490,7 @@ static int try_load_after_stock_reset(int bus_override, const struct fw_image *a
     if (load_mcu(&trial, app, loader) == 0) {
       printf("firmware loaded on bus %d after reset\n", bus);
       fprintf(stderr, "mcu-loader bus=%d stage=verify result=ok\n", bus);
-      mcu_close(&trial);
+      *selected = trial; /* Transfer descriptor ownership to the caller. */
       return 0;
     }
     fprintf(stderr, "mcu-loader bus=%d stage=verify result=failed reason=%s\n", bus, last_failure);
@@ -595,7 +599,7 @@ static int load_mcu(struct mcu *m, const struct fw_image *app, const struct fw_i
 
 static void usage(const char *prog) {
   fprintf(stderr,
-          "usage: %s [--bus N] [--firmware-dir DIR] [--no-reset] [--status|--load]\n"
+          "usage: %s [--bus N] [--firmware-dir DIR] [--no-reset] [--status|--load] [--require-match]\n"
           "          [--reset-delay-ms N] [--probe-window-ms N] [--reopen-after-reset]\n"
           "          [--entry-retry-ms N] [--stock-write-compat]\n"
           "          [--app-mode-load] [--force-load] [--skip-gpio-prep]\n"
@@ -606,6 +610,7 @@ int main(int argc, char **argv) {
   const char *fwdir = "/root";
   int bus_override = -1;
   int do_load = 0;
+  int status_requested = 0, require_match = 0;
   int no_reset = 0;
   int app_mode_load = 0;
   int force_load = 0;
@@ -616,11 +621,16 @@ int main(int argc, char **argv) {
   int rc = 1;
 
   for (int i = 1; i < argc; i++) {
-    if (!strcmp(argv[i], "--status")) do_load = 0;
+    if (!strcmp(argv[i], "--status")) status_requested = 1;
+    else if (!strcmp(argv[i], "--require-match")) require_match = 1;
     else if (!strcmp(argv[i], "--load")) do_load = 1;
     else if (!strcmp(argv[i], "--no-reset")) no_reset = 1;
     else if (!strcmp(argv[i], "--quiet")) verbose = 0;
-    else if (!strcmp(argv[i], "--bus") && i + 1 < argc) bus_override = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--bus") && i + 1 < argc) {
+      const char *s = argv[++i];
+      if (*s < '0' || *s > '2' || s[1] || bus_override >= 0) return 2;
+      bus_override = *s - '0';
+    }
     else if (!strcmp(argv[i], "--firmware-dir") && i + 1 < argc) fwdir = argv[++i];
     else if (!strcmp(argv[i], "--reset-delay-ms") && i + 1 < argc) reset_delay_ms = (unsigned int)atoi(argv[++i]);
     else if (!strcmp(argv[i], "--probe-window-ms") && i + 1 < argc) probe_window_ms = (unsigned int)atoi(argv[++i]);
@@ -636,6 +646,8 @@ int main(int argc, char **argv) {
     }
   }
 
+  if ((status_requested && do_load) || (!do_load && (force_load || app_mode_load)) ||
+      !*fwdir || strlen(fwdir) + sizeof("/Mini-G22-Loader.bin") > sizeof(loader_bin)) return 2;
   snprintf(app_bin, sizeof(app_bin), "%s/Mini-G22.bin", fwdir);
   snprintf(app_txt, sizeof(app_txt), "%s/Mini-G22.txt", fwdir);
   snprintf(loader_bin, sizeof(loader_bin), "%s/Mini-G22-Loader.bin", fwdir);
@@ -657,7 +669,7 @@ int main(int argc, char **argv) {
         goto after_load;
       }
       mcu_close(&m);
-      if (try_load_after_stock_reset(bus_override, &app, &loader) < 0) {
+      if (try_load_after_stock_reset(&m, bus_override, &app, &loader) < 0) {
         if (bus_override >= 0) {
           fprintf(stderr, "firmware load/verify failed on requested bus %d reason=%s\n",
                   bus_override, last_failure);
@@ -666,7 +678,6 @@ int main(int argc, char **argv) {
         }
         goto out;
       }
-      if (detect_mcu(&m, bus_override, 0) < 0) goto out;
       goto after_load;
     } else {
       if (detect_mcu(&m, bus_override, 1) < 0) goto out;
@@ -681,10 +692,16 @@ int main(int argc, char **argv) {
     }
   } else {
     if (detect_mcu(&m, bus_override, 0) < 0) goto out;
-    (void)crcs_match(&m, &app, &loader);
   }
 
 after_load:
+  /* A final mismatch ends startup here. Never feed it back into reset or loading. */
+  if (!do_load || require_match) {
+    int result = compare_crcs(&m, &app, &loader);
+    printf("mcu bus=%d checksum=%s\n", m.bus,
+           result > 0 ? "match" : result < 0 ? "incomplete" : "mismatch");
+    if (result < 0 || (!result && require_match)) goto out;
+  }
   if (mcu_read(&m, REG_DDR_RAW, &ddr) == 0 && mcu_read(&m, REG_DDR_DERIVED, &ddr2) == 0) {
     printf("ddr raw=0x%08x displayed=%u derived=0x%08x\n", ddr, ddr * 12U, ddr2);
   }
