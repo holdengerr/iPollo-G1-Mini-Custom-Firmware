@@ -191,6 +191,21 @@ static bool receive_frames(void) {
     parser_changes(t);
     return true;
 }
+#ifdef MATCHED_RUN
+/* The operator writes its original /proc/uptime entry second into the
+ * fresh private staging directory. Never extend the external 257 s cap. */
+static bool fits_window(void) {
+    FILE *f=fopen("/tmp/g1-native-matched/entry","re");
+    if(!f) return false;
+    uint64_t entry=0;
+    int n=fscanf(f,"%10"SCNu64,&entry);
+    bool exact=n==1 && fgetc(f)=='\n' && fgetc(f)==EOF && !ferror(f);
+    fclose(f);
+    uint64_t t=boot();
+    return exact && entry && t>=entry && t-entry<257 &&
+           (t-entry+1)*1000 + GRAPH_DURATION_MS + 10000 <= 257000;
+}
+#endif
 static bool dispatch(void) {
     if(!next.assignment) return true;
     int out;
@@ -205,6 +220,9 @@ static bool dispatch(void) {
        !tw_work(d.a.work,d.j.header,d.j.seed,1) || !ready() ||
        (int32_t)(next.deadline_ms-(uint32_t)(now()/MS))<=0) return false;
     if(!issued) {
+#ifdef MATCHED_RUN
+        if(!fits_window() || stopping || !ready()) return false;
+#endif
         thermal=active=now();
         if(!tx(tw_algo,8)) return false;
     }
