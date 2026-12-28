@@ -1,13 +1,15 @@
 # Recovery
 
 > [!CAUTION]
-> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing passwords, including the `root` password, is not enough. [Read the security notice](../../SECURITY.md).
 
 ## Web recovery
 
 Use the Admin page:
 
 - `Restore Safe Profile + Restart`
+
+This restores the power profile only. It does not remove the problems in the security notice.
 
 ## Manual fallback
 
@@ -18,6 +20,7 @@ If the web UI is unavailable:
 1. Boot a known-good release image from SD.
 2. Reflash internal SPI-NOR.
 3. Reboot and return to the supported admin flow.
+4. Enter your own pool account again. After reflashing or resetting 1.2.0, the [preset account](../../SECURITY.md#check-pool) is back.
 
 ## Recovery Philosophy
 

@@ -6,6 +6,8 @@ Versions follow the [release process](docs/developer/release-process.md#versions
 
 1.2.0, 1.2.1 and 1.2.2-beta.1 have security problems that can give others full control of the miner. Read the [security notice](SECURITY.md).
 
+1.2.0 also comes with a mining pool account that is not yours. [Check where your rewards go](SECURITY.md#check-pool).
+
 ## Unreleased
 
 In `main` and in no release. **Tested offline only** unless noted.
@@ -46,7 +48,7 @@ First public release candidate of the standalone custom firmware repository.
 Highlights:
 
 - custom dashboard, metrics page, and admin UI
-- cookie-based login page with default `admin` / `admin`
+- cookie-based login page with default `admin` / `admin` (see [Security](#security))
 - DHCP default network mode for first boot on unknown LANs
 - bundled safe, balanced, and experimental profiles
 - on-device MCU firmware generation and apply flow

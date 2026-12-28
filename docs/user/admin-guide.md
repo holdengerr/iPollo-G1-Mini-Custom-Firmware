@@ -1,7 +1,7 @@
 # Admin Guide
 
 > [!CAUTION]
-> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing the dashboard password is not enough. [Read the security notice](../../SECURITY.md).
+> **Security problem in 1.2.0, 1.2.1 and 1.2.2-beta.1.** Anyone who can reach the miner over the network may be able to take full control of it. Do not install these releases on more miners. If you already run one, isolate it now. Changing passwords, including the `root` password, is not enough. [Read the security notice](../../SECURITY.md).
 
 This page describes the supported control surface exposed by `admin.html`.
 
@@ -10,7 +10,7 @@ This page describes the supported control surface exposed by `admin.html`.
 - default username: `admin`
 - default password: `admin`
 - login is cookie-based in the browser
-- change the password after first boot
+- change the password after first boot. This alone **does not secure the miner**, even if you change the `root` password too. [Keep it isolated](../../SECURITY.md)
 - this is the web password only. [SSH has its own](known-limitations.md#remote-access), and changing one does not change the other
 
 ## Pool
@@ -21,6 +21,8 @@ You can edit:
 - pool URL
 - wallet / worker user
 - password
+
+The wallet or worker name decides who is paid. Check that it is yours, above all on 1.2.0, which [comes with an account that is not yours](../../SECURITY.md#check-pool).
 
 Supported actions:
 
