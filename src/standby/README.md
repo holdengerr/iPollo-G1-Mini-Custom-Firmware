@@ -1,6 +1,6 @@
 # Standby and regulator control
 
-`g1power stop | start | restart | status` stops ASIC compute, enters low-power standby and resumes mining without a
+`g1power stop | start | restart | release | owner | status` stops ASIC compute, enters low-power standby and resumes mining without a
 Linux reboot. A guard service supervises mining, and `/cgi-bin/g1-power` offers the same commands to a web page
 ([API](../../docs/developer/power-api.md)). Everything runs on the miner. It needs the installed 1.2.1-test5 system and either known G22 application
 (app code CRC `ffbefa6b` or `6028d0e0`), because the hold writes RAM addresses that belong to those builds. Physically
@@ -13,6 +13,7 @@ tested only with `ffbefa6b`.
 | `COOLING_DOWN` | Fans 100 % until the sensor code is at or below 1300 for 30 s |
 | `STANDBY` | Fans at the lowest command, G22 held in reset |
 | `STARTING`, `MINING` | G22 reloaded, core verified at 1060 mV, installed service started |
+| `RELEASED` | Both clocks held, core verified at 1060 mV, fans 100 %, no miner started. For [another miner](../../docs/developer/power-api.md#giving-the-asic-to-another-miner) |
 | `FAULT` | Something was not verified. Fans at 100 %, mining is not started |
 
 A supervisor process restores the G22, the core voltage and 100 % fans if the standby process dies.
@@ -45,7 +46,14 @@ After an ordinary reboot from mining, the guard and mining came back unaided and
 With `startup standby`, a reboot led to standby 81 s after boot without starting the miner (one run). A 12 V power-on has not been tried in either setting.
 
 With the installed package: `restart` once, 48 s to an accepted share. With the mining service stopped on purpose, the guard
-held the ASIC about 65 s later and reached standby unaided. The fan, hung-miner and temperature stops have not been provoked on the miner.
+held the ASIC about 65 s later and reached standby unaided.
+
+`stop`, `start` and `restart` through the web API passed once each. `release` handed over a held ASIC with no miner started, a stand-in kept the UART for
+80 s without the guard stepping in, and `g1power` took the ASIC back. A stand-in chosen with `owner` was started and stopped the same way. The original miner
+was absent at every check and then mined again. The stand-in never released the clocks, so another miner that computes, and the guard acting on one, are untested.
+With another owner the guard does not watch ASIC temperature.
+
+The fan, hung-miner and temperature stops have not been provoked on the miner.
 
 ## Limits
 

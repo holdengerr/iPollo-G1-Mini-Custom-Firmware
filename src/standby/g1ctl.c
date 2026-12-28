@@ -605,7 +605,16 @@ static bool rail_look(const char *tag, uint8_t p, uint32_t *mv)       /* false w
     return bus_ok;
 }
 static bool near(uint32_t a, unsigned b) { return abs((int)a - (int)b) <= 25; }
-static int rail_test(uint8_t p, int seconds)
+static bool both(uint8_t want)       /* one write that both outputs receive, then each is read back */
+{
+    uint32_t v = 0;
+    bool ok = page(0xff) && put_reg(0x01, &want, 1) == PM_OK;
+    for (uint8_t i = 0; i < 2; i++) ok = page(i) && word(0x01, 1, &v) == PM_OK && v == want && ok;
+    printf("both cmd=01 want=%02x ok=%d up=%.2f\n", want, ok, now());
+    fflush(stdout);
+    return ok;
+}
+static int rail_test(uint8_t p, int seconds)          /* output 0, 1 or 2 for both together */
 {
     const unsigned target[2] = { 1480, CORE_MV };
     uint32_t v = 0, a = 0, b = 0, cfg = 0, prot = 0;
@@ -615,14 +624,18 @@ static int rail_test(uint8_t p, int seconds)
     bool ok = page(0) && reg1(0x01, 0x80) && page(1) && reg1(0x01, 0x80);
     ok = ok && reg1(0x02, 0x1e) && rail_look("armed", 0, &a) && rail_look("armed", 1, &b) && near(a, target[0]) && near(b, target[1]);
     if (ok && seconds) {
-        ok = page(p) && reg1(0x01, 0x40);             /* timed soft off */
+        ok = p == 2 ? both(0x40) : page(p) && reg1(0x01, 0x40);             /* timed soft off */
         const double end = now() + seconds;
         bool live = true;
-        while (live && !stopping && now() < end) { live = rail_look("off", p, &v); usleep(150000); }
-        if (!live) for (int i = 0; i < 20 && !(live = rail_look("lost?", p, &v)); i++) usleep(500000);
+        uint32_t v0 = 0;
+        const uint8_t q = p == 2 ? 1 : p;
+        if (p == 2) live = rail_look("off", 0, &v0);
+        do { live = live && rail_look("off", q, &v); usleep(150000); } while (live && !stopping && now() < end);
+        if (!live) for (int i = 0; i < 20 && !(live = rail_look("lost?", q, &v)); i++) usleep(500000);
         if (!live) { puts("result=G22_LOST remove 12 V for 30 s to recover"); return 3; }
-        printf("rail reached=%u mV\n", v);
-        ok = page(p) && reg1(0x01, 0x80) && ok;
+        printf("rail reached=%u mV%s\n", v, p == 2 ? " core" : "");
+        if (p == 2) { rail_look("off", 0, &v0); printf("rail reached=%u mV ddr\n", v0); }
+        ok = (p == 2 ? both(0x80) : page(p) && reg1(0x01, 0x80)) && v < 100 && v0 < 100 && ok;
         usleep(200000);
     }
     const bool back = rail_look("on", 0, &a) && rail_look("on", 1, &b) && near(a, target[0]) && near(b, target[1]);
@@ -789,6 +802,14 @@ static bool uart_open(void)
     if (d) closedir(d);
     return hit;
 }
+/* g1power records who it handed the ASIC to. The sensor address is trusted only for the installed miner, because another
+ * owner can load its own G22 image at any moment without the guard seeing a change. */
+static bool other_owner(void)
+{
+    char b[256];
+    first_line("/tmp/g1-power.json", b, sizeof b);
+    return strstr(b, "\"RELEASED\"") || (strstr(b, "\"owner\":") && !strstr(b, "\"owner\":\"original\""));
+}
 struct since { double at; };
 static double held_for(struct since *s, bool on) { if (!on) s->at = 0; else if (!s->at) s->at = now(); return on ? now() - s->at : -1; }
 enum { CODE_FULL = 1850, CODE_STOP = 1930 };     /* mining reads 1680 to 1690. The G22's own trip is 1951 */
@@ -805,7 +826,7 @@ static int guard(const char *power)
     puts("guard started"); fflush(stdout);
     while (!stopping) {
         for (int i = 0; i < 50 && !stopping; i++) usleep(100000);
-        const char *mode = "watching";
+        const char *mode = "watching", *heat = "standby";
         int r[4] = { 0 }, sensor = 0;
         if (alive("/tmp/g1-power.busy") || alive("/tmp/g1-power.pid")) {
             memset(&orphan, 0, sizeof orphan); fans = hung = hot = blind = orphan; full = false;
@@ -813,11 +834,11 @@ static int guard(const char *power)
             mode = "standby_owned";
         } else {
             const bool mining = uart_open(), reset = reset_low();
-            const bool loading = !system("pidof custom-mcu-loader >/dev/null");     /* the loader does not take the lock */
-            uint32_t a = 0, b = 0, w = 0;
+            const bool loading = !system("pidof custom-mcu-loader >/dev/null"), other = other_owner();     /* the loader does not take the lock */
+            uint32_t a = 0, b = 0, w = 0, id = 0;
             bool ok = false;
             /* The sensor word is only where it is in the installed images. For any other image the miner must watch temperature. */
-            if (reset || loading) known = -1;
+            if (reset || loading || other) known = -1;
             else if (known < 0 || mining != was || (!known && ++age >= 12)) {      /* only after a change, to keep reads few */
                 uint32_t v;
                 take(); known = rd(APP_CRC, &v) ? known_app() : -1; drop();
@@ -826,10 +847,14 @@ static int guard(const char *power)
             was = mining;
             if (!reset && !loading) {            /* clock gates and status word only: no ASIC work registers */
                 take();
-                ok = rd(GATE_A, &a) && rd(GATE_B, &b) && (known != 1 || rd(STATUS_WORD, &w));
+                ok = rd(GATE_A, &a) && rd(GATE_B, &b);
+                /* The image id is read again after the word, so a word from an image that has just gone is dropped. */
+                if (ok && known == 1 && rd(STATUS_WORD, &w) && rd(APP_CRC, &id)) {
+                    if (id == apps[0] || id == apps[1]) sensor = code(w & 0xffff); else known = -1;
+                }
                 drop();
-                if (ok && known == 1) sensor = code(w & 0xffff);
             }
+            heat = other ? "other_owner" : reset || loading ? "g22_not_running" : sensor ? "watched" : known == 0 ? "unknown_image" : "read_failed";
             const bool running = ok && (a != HELD || b != HELD);     /* clocks released, whatever the ASIC does with them */
             const double t_orphan = held_for(&orphan, running && !mining),
                          t_fans = held_for(&fans, mining && !tach(&spin, r)),
@@ -857,8 +882,8 @@ static int guard(const char *power)
         }
         FILE *f = fopen("/tmp/g1-guard.json.tmp", "w");
         if (f) {
-            fprintf(f, "{\"mode\":\"%s\",\"uptime\":%.0f,\"full_cooling\":%s,\"last_stop\":\"%s\",\"temperature_watched\":%s,\"sensor_code\":%d,\"soc_c\":%d,\"tach\":[%d,%d,%d,%d]}\n",
-                    mode, now(), full ? "true" : "false", stopped, sensor ? "true" : "false", sensor, soc_temp(), r[0], r[1], r[2], r[3]);
+            fprintf(f, "{\"mode\":\"%s\",\"uptime\":%.0f,\"full_cooling\":%s,\"last_stop\":\"%s\",\"temperature_watched\":%s,\"temperature\":\"%s\",\"sensor_code\":%d,\"soc_c\":%d,\"tach\":[%d,%d,%d,%d]}\n",
+                    mode, now(), full ? "true" : "false", stopped, sensor ? "true" : "false", heat, sensor, soc_temp(), r[0], r[1], r[2], r[3]);
             if (!fclose(f)) rename("/tmp/g1-guard.json.tmp", "/tmp/g1-guard.json");
         }
         fflush(stdout);
@@ -938,9 +963,9 @@ int main(int argc, char **argv)
         return r;
     }
 #ifdef RAIL_TEST
-    if (!strcmp(cmd, "rail-test") && argc == 5 && !strcmp(argv[4], "attended")) {    /* 0 = DDR, 1 = core; 0 seconds only arms and disarms */
+    if (!strcmp(cmd, "rail-test") && argc == 5 && !strcmp(argv[4], "attended")) {    /* 0 = DDR, 1 = core, 2 = both; 0 seconds only arms and disarms */
         const int p = atoi(argv[2]), seconds = atoi(argv[3]);
-        if (p < 0 || p > 1 || seconds < 0 || seconds > 20 || !hold() || fan(1, 1000) | fan(2, 1000) | fan(3, 1000) | fan(4, 1000)) return 2;
+        if (p < 0 || p > 2 || seconds < 0 || seconds > 60 || !hold() || fan(1, 1000) | fan(2, 1000) | fan(3, 1000) | fan(4, 1000)) return 2;
         take();
         const int r = rail_test((uint8_t)p, seconds);
         bus_save();
