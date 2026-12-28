@@ -1,6 +1,6 @@
 # Native ARM mining with the installed tuned G22
 
-This is the bounded R11B experiment. It replaces the Lua mining process while using the installed tuned G22 application and S29 power service. It does not install firmware, implement the G22 or replace electrical protection. Do not launch it as a standalone init service.
+These are the bounded R11B and R12 experiments. It replaces the Lua mining process while using the installed tuned G22 application and S29 power service. It does not install firmware, implement the G22 or replace electrical protection. Do not launch it as a standalone init service.
 
 ## Build and verify
 
@@ -11,7 +11,11 @@ CC=arm-none-linux-gnueabihf-gcc sh build.sh /tmp/native-build
 cat /tmp/native-build/SHA256SUMS
 ```
 
-The four deployed digests are in R11B.sha256. The pool preparation helper reads existing settings on the device and is separate from the four deployed files. Its output contains private credentials and must never be published. The connection uses the installed plaintext Grin pool dialect, numeric IPv4 and one login. No failover or automatic retries.
+The default build matches R11B.sha256. For R12 use `sh build.sh /tmp/native-r12 r12` and compare with R12.sha256. R12 changes the RAM staging directory and measures 230 seconds after the first dispatch instead of 130. The external operator still bounds the complete handoff and supervises restoration. These binaries alone cannot perform that role.
+
+The analyzer brackets each observed window-word transition in seconds from first dispatch. Across contiguous valid observations it bounds the cumulative increment between two transitions using the outer and inner sample endpoints. Equal consecutive windows can hide a refresh. Never interpret the absence of a transition as proof of a stalled counter.
+
+The pool preparation helper reads existing settings on the device and is separate from the four deployed files. Its output contains private credentials and must never be published. The connection uses the installed plaintext Grin pool dialect, numeric IPv4 and one login. No failover or automatic retries.
 
 Use the following with a private copy of a session ledger and its .replies file side by side, owned by the caller with mode 0600 on Linux. This audit checks ledger structure, verifies the cycle again and matches accepted replies. It does not independently authenticate the pool.
 

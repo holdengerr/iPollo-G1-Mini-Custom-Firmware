@@ -29,6 +29,27 @@ def analyze(root):
                 coverage=seconds/duration,candidate_graphs_s=delta/seconds,invalid_intervals=len(samples)-1-len(ok),
                 dispatches=s['jobs'],difficulty_h=s['difficulty']*3600/duration,verified_to_socket=s['sent'],
                 qualified_recoveries=None,ready_events=None,queue_losses=None)
+    # A change is interval censored. Never join across an invalid sample
+    # pair or assume an unchanged word means no window boundary occurred.
+    changes=[]
+    prev=None
+    tail=None
+    for a,b in ok:
+        if tail!=a:
+            prev=None
+        tail=b
+        if a[4]==b[4]:
+            continue
+        lo=a[1]-a[7]/2000
+        hi=b[1]+b[7]/2000
+        change=dict(before=a[4],after=b[4],relative_s=[lo-start,hi-start])
+        if prev and b[4] and a[4]:
+            left,right,g0,g1=prev
+            change.update(change_spacing_s=[lo-right,hi-left],
+                          cumulative_delta_bounds=[a[3]-g1,b[3]-g0])
+        changes.append(change)
+        prev=(lo,hi,a[3],b[3])
+    result['window_changes']=changes
     ledger=path.with_suffix('').read_bytes()
     assert len(ledger)>=24 and (len(ledger)-24)%512==0
     identities={}

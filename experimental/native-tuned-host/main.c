@@ -326,7 +326,10 @@ static int loop(void) {
     uint64_t heartbeat=0;
     while(!stopping && now()-started<WINDOW_MS*MS) {
 #ifdef GRAPH_WINDOW
-        if(active && now()-active>=130000*MS) return 0;
+#ifndef GRAPH_DURATION_MS
+#define GRAPH_DURATION_MS 130000
+#endif
+        if(active && now()-active>=GRAPH_DURATION_MS*MS) return 0;
 #endif
         if(!ready() || !receipts_ok() || pl_collect(ledger)==GL_ERROR) return 71;
         if(now()-heartbeat>=400*MS) {
