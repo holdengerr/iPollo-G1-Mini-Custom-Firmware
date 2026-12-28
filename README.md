@@ -67,6 +67,12 @@ Bundled profiles:
 - transaction-locked MCU/rail telemetry with validated DDR register-pair reads
 - restart-aware history graphs that do not plot startup gaps as zero performance
 
+### Reading rail telemetry in a source build
+
+The dashboard labels a regulator voltage request as **bridge** and a doubled output command as **command**. Profile and default values are configuration references. Debug values come from the optional UART path. A bridge value alone cannot establish that the conversion is new or that the expected regulator page was selected.
+
+The monitor preserves its existing aggregate `ok` flag. One valid field is enough, including a command fallback. Check each field and its source separately. The two dashboards use the device clock to reject future cache times and cache ages of 120 seconds or more. The dashboard estimate uses the existing calibration and smoothing. The admin page displays the regulator input value directly. Use a separate wall energy measurement for efficiency comparisons.
+
 ## Current Support Scope
 
 - custom uploaded MCU firmware is not yet part of the supported public workflow
