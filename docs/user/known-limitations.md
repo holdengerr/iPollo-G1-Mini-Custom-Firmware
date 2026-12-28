@@ -9,7 +9,7 @@ This applies to 1.2.0, 1.2.1 and 1.2.2-beta.1. The [security notice](../../SECUR
 
 - A diagnostic function in the web interface does not ask for a login.
 - Several accounts with full rights have a default password, and SSH accepts it. There is also an extra vendor account.
-- A developer SSH key is installed.
+- A developer SSH key is installed. The SSH server in these releases refused it in an offline test, but it should not be there.
 - The dashboard password and the SSH passwords are separate. Changing one leaves the other as it was.
 - The web page uses plain HTTP, so others on the same network may be able to read the password.
 

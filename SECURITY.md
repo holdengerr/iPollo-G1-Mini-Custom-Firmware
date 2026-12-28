@@ -8,7 +8,7 @@
 
 - **Diagnostic page without a login.** A diagnostic function in the web interface does not check who is using it, and it can be misused to gain full control.
 - **Default accounts.** Several accounts with full rights have a default password, and SSH accepts it. There is also an extra vendor account with full rights.
-- **Developer key.** A developer's SSH public key is installed and gives full access to whoever holds the matching private key. Its fingerprint is `SHA256:8gEOGD+evSCYv7inQWRYyCztTX9waRh6nk2oEkSdfU8`.
+- **Developer key.** A developer's SSH public key is installed for the `root` account. In an offline test, the SSH server in these releases refused this type of key, so it probably cannot be used to log in. It still should not be there. Its fingerprint is `SHA256:8gEOGD+evSCYv7inQWRYyCztTX9waRh6nk2oEkSdfU8`.
 - **Separate logins.** The dashboard and SSH have separate passwords.
 
 **Changing the dashboard password is not enough.** It does not change the SSH passwords, remove the developer key or protect the diagnostic page.
