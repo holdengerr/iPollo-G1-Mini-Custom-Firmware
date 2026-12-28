@@ -32,12 +32,13 @@ It adds five files and changes none. `sh install.sh remove` undoes it. `g1power 
 
 ## Tested
 
-20 consecutive cycles on one miner, each from live mining to standby (about 10 W at the wall) and back to a pool-accepted
-share, without a Linux reboot. Two earlier runs stopped at cycles 4 and 13. Both defects are fixed here: a stop request mistaken
+100 of 100 consecutive cycles on one miner with the installed package, each from live mining to standby (about 10 W at the wall) and back to a pool-accepted
+share, without a Linux reboot. Stop to standby took 54 to 78 s and start to first accepted share 48 to 198 s (median 68 s). 10,201 regulator
+transactions needed no retry, so the retry code was not exercised. An earlier version completed 20 cycles. Two runs before that stopped at cycles 4 and 13. Both defects are fixed here: a stop request mistaken
 for a crash, and a latched regulator communication flag treated as a power fault. The write-and-verify bus repair has been
-shown only by `test_pmbus.c`. Repeated line writes and voltage writes were not logged during the cycles, so it is unknown whether any occurred. 
+shown only by `test_pmbus.c`. 
 
-45 minutes of standby with the G22 in reset: 9.98 W on average (9.9 to 10.5 W), fans 1,325 to 1,400 RPM, Linux chip at most 27 °C, no fan
+45 minutes of standby with the G22 in reset: 9.98 W on average (9.9 to 10.5 W), fans 1,325 to 1,425 RPM, Linux chip at most 27 °C, no fan
 fault, then an accepted share 80 s after the start command.
 
 After an ordinary reboot from mining, the guard and mining came back unaided and the first share was accepted 78 s after boot (one run).
