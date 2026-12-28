@@ -3,6 +3,9 @@ from pathlib import Path
 import csv, json, re, sys
 from hashlib import sha256
 
+if not __debug__:
+    raise SystemExit("Receipt checks require Python assertions enabled")
+
 def counters(lines,start,end):
     assert 0<start<end
     duration=end-start
@@ -70,6 +73,31 @@ def energy(root,start,end):
                               alignment_span_s=hi-lo)
     return result
 
+def work_coverage(path, session, trace, ledger):
+    """Validate private tuned writes without printing headers or nonces."""
+    from binascii import crc_hqx
+    lines=path.read_text(encoding="ascii").splitlines()
+    jobs=[e for e in trace if e["event"]=="dispatch"]
+    assert lines[0]==f"G1WORK1 session={session} rows={len(jobs)} overflow=0"
+    assert lines[-1]=="END" and len(lines)==len(jobs)+2
+    frames={}
+    for e,line in zip(jobs,lines[1:-1]):
+        ns,gen,assignment,sent,data=line.split()
+        assert (ns,gen,assignment)==tuple(e[k] for k in ("monotonic_ns","generation","assignment"))
+        frame=bytes.fromhex(data)
+        assert int(sent)==len(frame)==260 and frame[:4]==bytes([255,85,0,0])
+        assert crc_hqx(frame[2:-2],0)==int.from_bytes(frame[-2:],"big")
+        key=(int(gen),int(assignment))
+        assert key not in frames
+        frames[key]=frame
+    seen=set()
+    for offset in range(24,len(ledger),512):
+        row=ledger[offset:offset+512]
+        key=(int.from_bytes(row[28:32],"big"),int.from_bytes(row[16:24],"big"))
+        assert frames[key]==row[60:320]
+        seen.add(key)
+    return dict(writes=len(frames),with_ledger_rows=len(seen),without_ledger_rows=len(frames)-len(seen))
+
 def analyze(root):
     path,=root.glob("tuned-*.json")
     s=json.loads(path.read_text())
@@ -117,6 +145,9 @@ def analyze(root):
             for name,key in [('dispatch','jobs'),('received','frames'),('ack_write','ack_writes'),('accepted','accepted'),('socket_written','sent')]:
                 assert sum(e['event']==name for e in trace)==s[key],name
             assert sum(int(e['value']) for e in trace if e['event']=='accepted')==s['difficulty']
+            work=path.with_suffix('.work')
+            if work.exists():
+                result['work_coverage']=work_coverage(work,s['session'],trace,ledger)
             written={}
             accepted=set()
             for e in trace:

@@ -71,6 +71,9 @@ static unsigned head,count,peak,proofs,duplicate,late,unmatched,obsolete,sent,st
 static uint64_t started,active,thermal,thermal_boot,last_ack,max_ack,max_status,verify_ns;
 static unsigned code;
 #include "boundaries.inc"
+#ifdef WORK_CAPTURE
+#include "work.inc"
+#endif
 static bool private_dir(const char *path) {
     struct stat s;
     return !lstat(path,&s) && S_ISDIR(s.st_mode) && !s.st_uid && (s.st_mode&0777)==0700;
@@ -195,7 +198,9 @@ static bool receive_frames(void) {
 /* The operator writes its original /proc/uptime entry second into the
  * fresh private staging directory. Never extend the external 257 s cap. */
 static bool fits_window(void) {
-#ifdef RECOVERY_RUN
+#ifdef WORK_CAPTURE
+    FILE *f=fopen("/tmp/g1-native-work/entry","re");
+#elif defined(RECOVERY_RUN)
     FILE *f=fopen("/tmp/g1-native-recovery/entry","re");
 #elif defined(REPLACE_RUN)
     FILE *f=fopen("/tmp/g1-native-replace/entry","re");
@@ -235,7 +240,14 @@ static bool dispatch(void) {
         if(!tx(tw_algo,8)) return false;
     }
     d.start=now();
+#ifdef WORK_CAPTURE
+    if(stopping) return false;
+    ssize_t written=write(uart,d.a.work,TW_WORK);
+    work_capture(d.start,d.a.id,d.j.assignment,d.a.work,TW_WORK,(int)written);
+    if(written!=TW_WORK) return false;
+#else
     if(!tx(d.a.work,TW_WORK)) return false;
+#endif
     if(issued) mark("replacement",d.start,issued,jobs[(issued-1)%TP_LIVE].j.assignment,0,0,d.a.id);
     mark("dispatch",d.start,d.a.id,d.j.assignment,0,0,d.j.difficulty);
     mark("dispatch_written",now(),d.a.id,d.j.assignment,0,0,d.j.job_id);
@@ -521,6 +533,9 @@ int main(int argc,char **argv) {
         mark("unsettled",end,v->origin.a.id,v->origin.j.assignment,v->id,0,rc);
     }
     if(!export_events(path,end)) rc=84;
+#ifdef WORK_CAPTURE
+    if(!work_export(path,session)) rc=85;
+#endif
     char rates[192];
     snprintf(rates,sizeof rates,"%s.fields",path);
     FILE *raw=fopen(rates,"wex");

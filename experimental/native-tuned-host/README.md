@@ -59,3 +59,18 @@ Build with `sh build.sh /tmp/new-r32 r32`. Compare all four hashes against R32.s
 For each active observation the read-only probe records the cumulative watchdog word, the word containing the recent watchdog byte, then the cumulative word again. These fit inside the existing graph and timer observation window. The new recoveries file records PID, start ms, total, recent word, repeated total, end ms. All times use target Linux monotonic milliseconds. A matched total cannot guarantee an atomic snapshot.
 
 Run `python3 -B governor_windows.py SESSION_DIRECTORY` with assertions enabled. Pair by the same PID and exact graph time bracket. Exclude inconsistent or regressing total counts from recovery attribution. The output separates governor countdown rises from ordinary recoveries and work replacement. The descriptive throughput groups include one neighboring sample interval on each side, with overlapping categories marked mixed. Quiet windows exclude these events and their neighbors. A zero graph delta alone gives no recovery identity or measurement of idle time.
+
+## R39 — retain work even when no result returns
+
+This optional build has been tested offline. No physical R39 session is claimed. Use a new output directory and the compiler above.
+
+```sh
+sh build.sh /tmp/native-r39 r39
+cmp R39.sha256 /tmp/native-r39/SHA256SUMS
+```
+
+The host retains up to 256 attempted job writes in memory. After closing the UART, it writes a private mode 0600 `.work` file beside the ledger. A crash before export can leave no file. Keep the file and the associated ledger private.
+
+The first line identifies the session, row count and overflow flag. Each row records the pre-write Linux monotonic timestamp in nanoseconds, generation, pool assignment, signed write result and intended 260-byte frame in hexadecimal. A full write confirms host handoff only. Bytes 4–241 contain the header and 242–249 contain the starting nonce after lane selection, in wire order with zero-based offsets. The last line must be `END`.
+
+Run `python3 -B analyze.py SESSION_DIRECTORY` with assertions enabled and check for `work_coverage`. Missing coverage is unknown. On sessions with complete dispatch events the analyzer checks every write, CRC and matching ledger frame. A job without a ledger row may have produced no proof or lost one upstream. There is no evidence of a missed proof from that absence alone. Run the independent receipt audit separately.
