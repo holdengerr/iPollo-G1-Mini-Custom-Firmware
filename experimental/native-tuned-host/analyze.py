@@ -3,15 +3,11 @@ from pathlib import Path
 import csv, json, re, sys
 from hashlib import sha256
 
-def analyze(root):
-    path,=root.glob("tuned-*.json")
-    s=json.loads(path.read_text())
-    assert path.stem==f"tuned-{s['session']:08x}"
-    start,end=s['first_dispatch_ns']/1e9,s['end_ns']/1e9
+def counters(lines,start,end):
     assert 0<start<end
     duration=end-start
     samples=[]
-    for line in (root/"graphs").read_text().splitlines():
+    for line in lines:
         pid,a,x,g,w,p,y,b=map(int,line.split())
         if a/1000>=start and b/1000<=end:
             samples.append((pid,(a+b)/2000,x,g,w,p,y,b-a))
@@ -25,10 +21,8 @@ def analyze(root):
     seconds=sum(b[1]-a[1] for a,b in ok)
     delta=sum(b[3]-a[3] for a,b in ok)
     assert seconds>0
-    result=dict(session=s['session'],duration_s=duration,graph_delta=delta,covered_s=seconds,
-                coverage=seconds/duration,candidate_graphs_s=delta/seconds,invalid_intervals=len(samples)-1-len(ok),
-                dispatches=s['jobs'],difficulty_h=s['difficulty']*3600/duration,verified_to_socket=s['sent'],
-                qualified_recoveries=None,ready_events=None,queue_losses=None)
+    result=dict(duration_s=duration,graph_delta=delta,covered_s=seconds,
+                coverage=seconds/duration,candidate_graphs_s=delta/seconds,invalid_intervals=len(samples)-1-len(ok))
     # A change is interval censored. Never join across an invalid sample
     # pair or assume an unchanged word means no window boundary occurred.
     changes=[]
@@ -50,6 +44,42 @@ def analyze(root):
         changes.append(change)
         prev=(lo,hi,a[3],b[3])
     result['window_changes']=changes
+    return result,ok
+
+def energy(root,start,end):
+    assert 0<start<end
+    duration=end-start
+    result={}
+    # Bracket controller UTC with the device's uptime. Timestamp quantization
+    # and meter reporting latency preclude sub-second power attribution.
+    brackets=re.findall(r'^start=(\d+)\nup=([\d.]+)\n(?:(?!^start=).)*?^end=(\d+)',(root/'status.txt').read_text(),re.M|re.S)
+    if brackets:
+        lo=max(int(a)/1000-float(t)-.01 for a,t,b in brackets)
+        hi=min(int(b)/1000-float(t) for a,t,b in brackets)
+        power=[(float(r['unix_s']),float(r['watts'])) for r in csv.DictReader((root/'power.csv').open()) if r['output']=='True']
+        if lo<=hi:
+            estimates=[]
+            for offset in [lo,(lo+hi)/2,hi]:
+                spans=[(max(0,min(end+offset,b)-max(start+offset,a)),(x+y)/2)
+                       for (a,x),(b,y) in zip(power,power[1:]) if 0<b-a<=3]
+                covered=sum(t for t,w in spans)
+                if abs(covered-duration)<.01:
+                    estimates.append(sum(t*w for t,w in spans)/3600)
+            if len(estimates)==3:
+                result.update(estimated_Wh=estimates[1],mean_W=estimates[1]*3600/duration,
+                              alignment_span_s=hi-lo)
+    return result
+
+def analyze(root):
+    path,=root.glob("tuned-*.json")
+    s=json.loads(path.read_text())
+    assert path.stem==f"tuned-{s['session']:08x}"
+    start,end=s['first_dispatch_ns']/1e9,s['end_ns']/1e9
+    assert 0<start<end
+    duration=end-start
+    result,ok=counters((root/"graphs").read_text().splitlines(),start,end)
+    result.update(session=s['session'],dispatches=s['jobs'],difficulty_h=s['difficulty']*3600/duration,
+                  verified_to_socket=s['sent'],qualified_recoveries=None,ready_events=None,queue_losses=None)
     ledger=path.with_suffix('').read_bytes()
     assert len(ledger)>=24 and (len(ledger)-24)%512==0
     identities={}
@@ -79,32 +109,36 @@ def analyze(root):
         assert trace[-1]['event']=='end_dropped_rows'
         result['dropped_rows']=int(trace[-1]['value'])
         result['trace_rows']=len(trace)-1
-        if not result['dropped_rows'] and not s['exit']:
+        # A scheduled S29 handoff can end in 71. Only the explicit
+        # release observation distinguishes this from earlier faults.
+        released=s['exit']==71 and any(e['event']=='release_seen' for e in trace)
+        result['event_counts_checked']=not result['dropped_rows'] and (not s['exit'] or released)
+        if result['event_counts_checked']:
             for name,key in [('dispatch','jobs'),('received','frames'),('ack_write','ack_writes'),('accepted','accepted'),('socket_written','sent')]:
                 assert sum(e['event']==name for e in trace)==s[key],name
+            assert sum(int(e['value']) for e in trace if e['event']=='accepted')==s['difficulty']
+            written={}
+            accepted=set()
             for e in trace:
                 if e['event'] not in ('socket_written','accepted','rejected','stale'): continue
                 ref=identities[int(e['proof'])]
                 assert ref['generation']==int(e['generation']) and ref['assignment']==int(e['assignment'])
+                request=int(e['request'])
+                key=(ref['identity'],int(e['value']))
+                if e['event']=='socket_written':
+                    assert request and request not in written
+                    written[request]=key
+                else:
+                    assert written.pop(request)==key
+                    if e['event']=='accepted':
+                        assert ref['identity'] not in accepted
+                        accepted.add(ref['identity'])
+            assert len(written)<=s['unknown']
+            result['unique_accepted_proofs']=len(accepted)
 
-    # Bracket controller UTC with the device's uptime. Timestamp quantization
-    # and meter reporting latency preclude sub-second power attribution.
-    brackets=re.findall(r'^start=(\d+)\nup=([\d.]+)\n(?:(?!^start=).)*?^end=(\d+)',(root/'status.txt').read_text(),re.M|re.S)
-    if brackets:
-        lo=max(int(a)/1000-float(t)-.01 for a,t,b in brackets)
-        hi=min(int(b)/1000-float(t) for a,t,b in brackets)
-        power=[(float(r['unix_s']),float(r['watts'])) for r in csv.DictReader((root/'power.csv').open()) if r['output']=='True']
-        if lo<=hi:
-            estimates=[]
-            for offset in [lo,(lo+hi)/2,hi]:
-                spans=[(max(0,min(end+offset,b)-max(start+offset,a)),(x+y)/2)
-                       for (a,x),(b,y) in zip(power,power[1:]) if 0<b-a<=3]
-                covered=sum(t for t,w in spans)
-                if abs(covered-duration)<.01:
-                    estimates.append(sum(t*w for t,w in spans)/3600)
-            if len(estimates)==3:
-                result.update(estimated_Wh=estimates[1],mean_W=estimates[1]*3600/duration,
-                              alignment_span_s=hi-lo,difficulty_kWh=s['difficulty']*1000/estimates[1])
+    result.update(energy(root,start,end))
+    if result.get('estimated_Wh'):
+        result['difficulty_kWh']=s['difficulty']*1000/result['estimated_Wh']
     return result
 
 if __name__=='__main__':

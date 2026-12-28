@@ -43,3 +43,11 @@ Four audited accepts on four headers preceded a successful service stop. The tes
 Build with `sh build.sh /tmp/new-r24 r24` and compare all five hashes with R24.sha256. R22 retains its original exit handling. R24 separates observed release, lost permission, receipt and ledger faults. The scheduled stop still requires independent confirmation.
 
 The optional g1-phase observer requires the active native PID, the installed tuned G22 and the same supervised RAM environment. Each invocation schedules ten observations 100 ms apart. A busy shared bus or late slot leaves a gap. Each sample gives PID, slot, host start, MCU tick, raw graph count, phase, countdown word, MCU tick and host end. Host times use monotonic milliseconds. Reads are sequential. Repeated values can conceal activity between reads. The observer neither diagnoses a reset nor changes recovery thresholds.
+
+## R30 — pool notification and graph timing
+
+Build with `sh build.sh /tmp/new-r30 r30`. Compare all five hashes against R30.sha256. The supervised RAM path is specific to this build. The observer and operating limits follow R24. No change to the clean-work policy, ACK path or tuning.
+
+For a single exported session run `python3 -B replacements.py SESSION_DIRECTORY` and `python3 -B analyze.py SESSION_DIRECTORY` with assertions enabled. The separate receipt audit is still required. The pool_policy row is keyed by session and assignment. Its high 32 bits hold the height. The low bits record field present (1), true (2), first assignment (4), zero job ID (8), changed height (16), full eligibility table (32), template (64) and repeated live job ID (128). Omission does not establish permission to submit old proofs.
+
+The transition calculation excludes a write that straddles a sampled change, an observation gap over 300 ms, a skipped counter value or a competing dispatch. Brackets include host millisecond truncation. The first counter increment after the host begins a write cannot identify which assignment produced it. Treat these as timing bounds only. The analysis leaves older runs without pool_policy explicitly unobserved.

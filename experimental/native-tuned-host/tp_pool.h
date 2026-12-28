@@ -11,6 +11,9 @@ struct tp_event {
     enum gpp_kind kind;
     struct gp_job job;
     bool clean,sent,canceled;
+#ifdef REPLACE_RUN
+    uint32_t policy;
+#endif
     uint64_t token,at_ms;
     uint32_t request;
 };

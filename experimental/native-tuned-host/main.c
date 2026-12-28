@@ -195,7 +195,9 @@ static bool receive_frames(void) {
 /* The operator writes its original /proc/uptime entry second into the
  * fresh private staging directory. Never extend the external 257 s cap. */
 static bool fits_window(void) {
-#ifdef PHASE_RUN
+#ifdef REPLACE_RUN
+    FILE *f=fopen("/tmp/g1-native-replace/entry","re");
+#elif defined(PHASE_RUN)
     FILE *f=fopen("/tmp/g1-native-phase/entry","re");
 #else
     FILE *f=fopen("/tmp/g1-native-matched/entry","re");
@@ -339,6 +341,9 @@ static bool event(const struct tp_event *e) {
             coalesced++;
         }
         mark(e->clean?"clean_job":"job",now(),0,e->job.assignment,0,0,e->job.job_id);
+#ifdef REPLACE_RUN
+        mark("pool_policy",now(),0,e->job.assignment,0,0,((uint64_t)e->job.height<<32)|e->policy);
+#endif
         next=e->job;
         epoch+=e->clean;
     }

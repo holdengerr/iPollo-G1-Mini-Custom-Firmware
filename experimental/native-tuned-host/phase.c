@@ -22,7 +22,11 @@ static int active(unsigned pid)
     ssize_t n=readlink(path,exe,sizeof exe-1);
     if(n<=0) return 0;
     exe[n]=0;
+#ifdef REPLACE_RUN
+    if(strcmp(exe,"/tmp/g1-native-replace/g1-tuned")) return 0;
+#else
     if(strcmp(exe,"/tmp/g1-native-phase/g1-tuned")) return 0;
+#endif
     FILE *f=fopen("/var/run/g1-tuned/ready","re");
     if(!f) return 0;
     int fields=fscanf(f,"%u %"SCNu64" %c",&who,&stamp,&extra);

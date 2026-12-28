@@ -89,6 +89,16 @@ static int notification(struct tp_pool *p,struct gpp_message *m,struct tp_event 
     } else p->notified=true;
     struct gp_job *last=p->live?&p->jobs[p->live-1]:NULL;
     if (last && m->job.height<last->height) return fail(p);
+#ifdef REPLACE_RUN
+    /* Preserve the wire field separately from the conservative host
+     * decision. Compute before notification may retire live records. */
+    e->policy=(m->clean_present?1u:0u)|(m->clean?2u:0u)|
+        (!last?4u:0u)|(!m->job.job_id?8u:0u)|
+        (last && last->height!=m->job.height?16u:0u)|
+        (p->live==TP_LIVE?32u:0u)|(m->kind==GPP_TEMPLATE?64u:0u);
+    for(unsigned i=0;i<p->live;i++)
+        if(p->jobs[i].job_id==m->job.job_id) e->policy|=128u;
+#endif
     bool clean=!last || !m->job.job_id || !m->clean_present || m->clean ||
                m->job.height!=last->height;
     if (!clean && same(last,&m->job) && valid(last->deadline_ms,now)) return 0;
