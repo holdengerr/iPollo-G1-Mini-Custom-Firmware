@@ -121,3 +121,8 @@ It is intended to include:
 - current stats
 - telemetry snapshot
 - stored miner history buffer
+
+In a loader log, each `gpio-hints` value is a diagnostic sample. A value of
+`0` or `1` reports the level read from Linux. A value of `-1` means the
+sample was unavailable or invalid. Bus selection is separate. None of these
+values proves that a board is present or that a power rail is active.
