@@ -33,7 +33,6 @@ RELEASE_BASENAME="G1M-${RELEASE_VERSION}"
 STOCK_IMG="$ROOT/firmware-images/iPolloG1-TFcard-sysupgrade-squashfs-firmware.img"
 STOCK_SQFS="$ROOT/firmware-images/partitions/root_squashfs.img"
 SRC_OWRT="$OUT/owrt25-rootfs-extracted"
-WORK=/tmp/g1m-release-rootfs
 ROOTFS="$OUT/${RELEASE_BASENAME}-rootfs.squashfs"
 IMG="$OUT/${RELEASE_BASENAME}.img"
 GZ="$OUT/${RELEASE_BASENAME}.img.gz"
@@ -83,6 +82,9 @@ normalize_text_file() {
 [ -x "$ARM_CC" ] || { echo "missing ARM compiler: $ARM_CC" >&2; exit 1; }
 mkdir -p "$NATIVE_BUILD_DIR"
 "$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
+	-o "$NATIVE_BUILD_DIR/custom-pwmctl" \
+	"$REPO_ROOT/src/miner/native/custom-pwmctl.c"
+"$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
 	-o "$NATIVE_BUILD_DIR/custom-mcu-loader" \
 	"$REPO_ROOT/src/miner/native/custom-mcu-loader.c"
 "$ARM_CC" -O2 -static -s -Wall -Wextra -Werror \
@@ -92,8 +94,13 @@ mkdir -p "$NATIVE_BUILD_DIR"
 	-o "$NATIVE_BUILD_DIR/g1-railmon" \
 	"$REPO_ROOT/src/miner/native/g1-railmon.c"
 
-rm -rf "$WORK"
-unsquashfs -q -d "$WORK" "$STOCK_SQFS" || true
+# Keep extracted modes independent of the invoking user's umask. The vendor
+# console node was already removed before packing and needs no host mknod.
+STAGE="$(mktemp -d /tmp/g1m-release.XXXXXXXX)"
+readonly STAGE
+trap 'rm -rf -- "$STAGE"' EXIT
+WORK="$STAGE/root"
+(umask 000 && unsquashfs -q -no-progress -d "$WORK" -excludes "$STOCK_SQFS" dev/console)
 
 cd "$WORK"
 
@@ -221,7 +228,7 @@ install -m 0755 "$REPO_ROOT/src/miner/custom-grin-miner.lua" usr/bin/custom-grin
 install -m 0755 "$SRC_OWRT/usr/bin/custom-fantach" usr/bin/custom-fantach
 install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-read" usr/bin/custom-mcu-read
 install -m 0755 "$NATIVE_BUILD_DIR/custom-mcu-loader" usr/bin/custom-mcu-loader
-install -m 0755 "$SRC_OWRT/usr/bin/custom-pwmctl" usr/bin/custom-pwmctl
+install -m 0755 "$NATIVE_BUILD_DIR/custom-pwmctl" usr/bin/custom-pwmctl
 install -m 0755 "$SRC_OWRT/usr/bin/custom-serialctl" usr/bin/custom-serialctl
 install -m 0755 "$SRC_OWRT/usr/bin/custom-miner-bootcheck" usr/bin/custom-miner-bootcheck
 install -m 0755 "$LIVE_CUSTOM_MINER_STATUS" usr/bin/custom-miner-status
@@ -530,7 +537,7 @@ rm -f etc/rc.d/S12rpcd etc/rc.d/S19dnsmasq etc/rc.d/S19firewall etc/rc.d/S35odhc
 
 cd /
 find "$WORK/dev" \( -type c -o -type b \) -delete 2>/dev/null || true
-mksquashfs "$WORK" "$ROOTFS" -noappend -comp xz -b 262144 -all-root >/tmp/g1m-release-mksquashfs.log
+mksquashfs "$WORK" "$ROOTFS" -noappend -comp xz -b 262144 -all-root >"$STAGE/mksquashfs.log"
 ROOTFS_SIZE="$(stat -c '%s' "$ROOTFS")"
 SPI_ROOTFS_LIMIT=$((0x00bf0000))
 SPI_TOTAL_SIZE=$((16 * 1024 * 1024))

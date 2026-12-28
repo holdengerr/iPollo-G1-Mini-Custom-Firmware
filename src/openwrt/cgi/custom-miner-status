@@ -1,5 +1,6 @@
 #!/bin/sh
 echo "Content-Type: application/json"
+echo "Cache-Control: no-store"
 echo
 stats="$(/usr/bin/custom-miner-status 2>/dev/null)"
 [ -n "$stats" ] || stats='{"error":"custom-miner-status failed"}'
@@ -16,7 +17,9 @@ else
 	status_extra=',"controller_running":'"$cr"',"pool_connected":'"$pc"
 fi
 printf '%s' "$stats" | sed 's/[[:space:]]*$//' | sed 's/}$//'
-printf '%s' "$status_extra"
+# Compare with current uptime even when stats have stopped advancing.
+uptime_s="$(awk 'NR==1 && $1 ~ /^[0-9]+[.][0-9]+$/ {print $1; exit}' /proc/uptime)"
+printf '%s,"status_uptime_s":%s' "$status_extra" "${uptime_s:-null}"
 case "$rail" in
 	'{'*'}') printf ',"rail_telemetry":%s}' "$rail" ;;
 	*) printf '}' ;;

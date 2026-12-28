@@ -253,9 +253,9 @@ canvas{
       <div class="meta"></div>
     </div>
     <div class="stat-card">
-      <div class="label">Chip Temp</div>
-      <div class="value"><span id="temp">--</span><span class="unit">C</span></div>
-      <div class="meta"></div>
+      <div class="label">Fan control reading</div>
+      <div class="value"><span id="temp">--</span></div>
+      <small id="coolingAge" role="status">Cooling data unavailable</small>
     </div>
     <div class="stat-card">
       <div class="label">Input Power</div>
@@ -430,7 +430,7 @@ function mergeLiveStatusPoint(s){
   const rejected=numOr(s.rejected,sumObj(s.rejected_by_ddr));
   const submitErrors=numOr(s.submit_error,numOr(s.submit_errors,sumObj(s.submit_errors_by_ddr)));
   const dups=numOr(s.duplicates,numOr(s.duplicate_result_frames,sumObj(s.duplicates_by_ddr)));
-  const temp=num(s.fan_control_temp_c)||num(s.temp)||((s.board_temps_c&&s.board_temps_c[0])?num(s.board_temps_c[0]):0);
+  const temp=coolingSnapshot(s).value;
   mergeHistory([{t:t,h:pickHashrate(s),s:pickShares(s),s1:num(s.accepted_per_min_1m),s5:num(s.accepted_per_min_5m),a:accepted,r:rejected+submitErrors,d:dups,temp:temp,la:lastAcceptEpoch(s),sla:num(s.seconds_since_last_accept)}]);
   saveHistoryCache();
 }
@@ -525,13 +525,35 @@ function setState(text,kind){
   stateText.textContent=text;
 }
 
+function coolingSnapshot(s){
+  const now=s.status_uptime_s;
+  const age=t=>Number.isFinite(now)&&Number.isFinite(t)&&t>=0&&t<=now?now-t:null;
+  const input=age(s.fan_input_uptime_s), decision=age(s.fan_decision_uptime_s);
+  const seconds=v=>v===null?"unknown":Math.floor(v)+"s";
+  const detail="Input "+seconds(input)+" · Decision "+seconds(decision);
+  let issue="";
+  if(s.controller_running!==true||s.fan_auto_enabled!==true)issue="Automatic cooling unconfirmed";
+  else if(input===null||decision===null||!Number.isFinite(s.fan_input_limit_s)||s.fan_input_limit_s<=0)issue="Cooling timing unknown";
+  else if(input>Math.min(30,s.fan_input_limit_s)||decision>30)issue="Cooling data stale";
+  else if(!["uart_status","live_sysfs"].includes(s.sensor_source)||!(s.fan_control_temp_c>0)||!Number.isFinite(s.fan_control_temp_c))issue="Cooling input unavailable";
+  else if(s.fan_pwm_source!=="pwm_control")issue="Fan request unconfirmed";
+  return {issue,detail,value:issue?null:s.fan_control_temp_c};
+}
+function statusUnavailable(){
+  $("temp").textContent="--";
+  $("fanavg").textContent="--";
+  $("coolingAge").textContent="Cooling data unavailable";
+  $("fault").textContent="Status unavailable";
+  $("overallHealth").textContent=$("trendHealth").textContent="unknown";
+  setState("status unavailable","bad");
+}
 function render(s){
   window.__g1m_last_status=s;
   if(s.release&&s.release.firmware_version)$("subtitle").textContent=s.release.firmware_version+" custom miner dashboard";
   statusEpoch=sampleEpoch(s);
   if(s.rail_telemetry)mergeRailInfo(s.rail_telemetry);
 
-  const h=pickHashrate(s),spm=pickShares(s),temp=num(s.fan_control_temp_c)||num(s.temp)||((s.board_temps_c&&s.board_temps_c[0])?num(s.board_temps_c[0]):0);
+  const h=pickHashrate(s),spm=pickShares(s),cooling=coolingSnapshot(s),temp=cooling.value;
   const spm5=num(s.accepted_per_min_5m),spm1=num(s.accepted_per_min_1m);
   const fans=Array.isArray(s.fan_rpm)?s.fan_rpm.map(Number).filter(Number.isFinite):[];
   const favg=fans.length?fans.reduce((a,b)=>a+b,0)/fans.length:0;
@@ -554,6 +576,7 @@ function render(s){
   $("spm5").textContent=fmt(spm5,2);
   $("spm1").textContent=fmt(spm1,2);
   $("temp").textContent=temp?fmt(temp,1):"--";
+  $("coolingAge").textContent=cooling.detail;
   $("fanavg").textContent=favg?Math.round(favg)+" rpm":"--";
   $("powerCard").textContent=inputPowerText(profileInfo.power_w||profileInfo.power_note||s.power_w||"telemetry unavailable");
   $("rejectpct").textContent=fmt(rejectPct,1);
@@ -593,19 +616,21 @@ function render(s){
   const controllerIssue=mcuResets>0||reconnects>0;
   const oddFrameIssue=unknowns>=25;
   const workStall=running&&num(s.seconds_since_valid_job,999)>=180;
-  const healthState=s.fault?"fault":((severeRejectRate||controllerIssue||oddFrameIssue||workStall)?"attention":"healthy");
+  const healthState=s.fault?"fault":((cooling.issue||severeRejectRate||controllerIssue||oddFrameIssue||workStall)?"attention":"healthy");
   const pillClass=healthState==="healthy"?"ok":healthState==="fault"?"bad":"warn";
   $("overallHealth").innerHTML='<span class="status-pill '+pillClass+'"><span class="dot"></span><span>'+healthState+'</span></span>';
   $("shareHealth").textContent="rej "+(rejected+submitErrors)+" | dup "+dups+" | acc "+accepted;
   $("uartHealth").textContent="ack "+acks+" | nack "+nacks+" | resync "+resync;
   $("controllerHealth").textContent="mcu "+mcuResets+" | unknown "+unknowns+" | reconnect "+reconnects;
-  $("fault").textContent=faultText;
+  $("fault").textContent=cooling.issue?(s.fault?faultText+" · ":"")+cooling.issue:faultText;
   $("trendProfile").textContent=profile;
   $("trendPool").textContent=((s.configured_pool&&s.configured_pool.url)||s.configured_pool_url||s.pool_url||"configured").replace(/^stratum\+tcp:\/\//,"");
   $("trendLastAccept").textContent=rel(effectiveLastAccept);
   $("trendHealth").innerHTML='<span class="status-pill '+pillClass+'"><span class="dot"></span><span>'+healthState+'</span></span>';
 
   if(s.fault)setState("fault","bad");
+  else if(s.controller_running===false)setState("controller stopped","warn");
+  else if(cooling.issue)setState("check cooling","warn");
   else if(running)setState("online","ok");
   else setState("stopped","warn");
   $("updated").textContent="updated "+new Date().toLocaleTimeString();
@@ -658,18 +683,14 @@ async function tick(){
     status=await fetchJson("/cgi-bin/custom-miner-status",4000);
   }catch(e){
     console.warn("status fetch failed",e);
-    setState("status unavailable","bad");
+    statusUnavailable();
     return;
   }
   try{
     render(status);
   }catch(e){
     console.warn("dashboard render failed",e);
-    const running=(status.status||"")==="running"||num(status.seconds_since_valid_job,999)<120;
-    if(status.fault)setState("fault","bad");
-    else if(running)setState("online","ok");
-    else setState("stopped","warn");
-    $("updated").textContent="updated "+new Date().toLocaleTimeString();
+    statusUnavailable();
   }
   await sideLoads;
 }

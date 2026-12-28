@@ -1,0 +1,62 @@
+--- host-generation320-v3
++++ host-generation260-v4
+@@ -7,11 +7,11 @@
+ local proof_gate = assert(arg[3], "pinned proof_gate.arm path required")
+ local bounded_proof = assert(os.getenv("G1_BOUNDED_PROOF"), "pinned bounded proof supervisor required")
+ local health = assert(arg[4], "qualified health-check executable required")
+-local max_work = tonumber(arg[5] or "320")
++local max_work = tonumber(arg[5] or "260")
+ local max_seconds = tonumber(arg[6] or "14400")
+ local relay = assert(arg[7], "pinned tcp_relay.arm path required")
+ local bounded_reader = arg[8] -- asserted in main; selftest uses this slot for a fixture
+-assert(max_work and max_work == math.floor(max_work) and max_work >= 1 and max_work <= 320, "explicit host cap before 16-bit generation rollover")
++assert(max_work and max_work == math.floor(max_work) and max_work >= 1 and max_work <= 260, "explicit host cap before 16-bit generation rollover")
+ assert(max_seconds and max_seconds > 0 and max_seconds <= 14400)
+ local ACK = string.char(0xff,0x55,5,0,0xa5,0xa5,0xbb,0x81)
+ local A4 = string.char(0xff,0x55,2,0,0xa4,0xa4,0xc9,0xbc)
+@@ -27,7 +27,7 @@
+ local function emit(e)
+   e.run_id = e.run_id or RUN_ID
+   local raw=json.encode(e).."\n"
+-  local cap=e.event=="run_end" and 2098176 or 2097152
++  local cap=e.event=="run_end" and 1049600 or 1048576
+   assert(event_bytes+#raw<=cap,"host event log budget exceeded")
+   event_bytes=event_bytes+#raw
+   io.stdout:write(raw); io.stdout:flush()
+@@ -149,7 +149,7 @@
+ -- ARM(256+) carries the complete generation in bits 0..15 and no rescue count.
+ local function decode_arm(word, expected_arm)
+   if type(word)~="number" or word<0 or word>4294967295 or
+-     expected_arm<1 or expected_arm>321 or math.floor(word/65536)~=0x4dc1 then return nil end
++     expected_arm<1 or expected_arm>261 or math.floor(word/65536)~=0x4dc1 then return nil end
+   if expected_arm<=255 then
+     if word%256~=expected_arm or math.floor(word/1024)%64~=0 then return nil end
+     return {generation=expected_arm, count=math.floor(word/256)%4, observed=true}
+@@ -170,7 +170,7 @@
+ -- The prior-result ACK gate accepts all encoded progress classes. Phase and
+ -- full generation identify ACK_PENDING; a rescue is not a prerequisite.
+ local function prior_ack_pending_marker(word, generation)
+-  if not word or generation<1 or generation>320 then return nil end
++  if not word or generation<1 or generation>260 then return nil end
+   if generation>=241 then
+     if word==0x4de10000+generation then return "full_generation_ack_pending" end
+     return nil
+@@ -304,15 +304,15 @@
+ local function async_main()
+   assert(bounded_reader,"bounded reader supervisor required")
+   assert(tty=="/dev/ttyS1" or os.getenv("G1_HOST_OFFLINE")=="1")
+-  assert(max_work<=320,"bounded async work cap is 320")
++  assert(max_work<=260,"bounded async work cap is 260")
+   assert(health_ok(),"initial health gate failed")
+   local boot=assert(output("cat /proc/sys/kernel/random/boot_id"):match("([0-9a-f%-]+)"))
+-  RUN_ID=boot.."-async-generation320-lane1-"..tostring(os.time())
++  RUN_ID=boot.."-async-generation260-lane1-"..tostring(os.time())
+   local run_dir=assert(os.getenv("G1_RUN_DIR"),"private G1_RUN_DIR required")
+   assert(run_dir:match("^/tmp/[A-Za-z0-9_/%.-]+$") and
+          run_ok("test -d "..q(run_dir).." && test ! -L "..q(run_dir)))
+   RUN_DIR=run_dir
+-  local start=mono(); emit({event="run_start",monotonic_ns=start,profile="async-generation320-compact-v1"})
++  local start=mono(); emit({event="run_start",monotonic_ns=start,profile="async-generation260-compact-v1"})
+   local cfg,host,port=pool_config(); local st=connect_pool(cfg,host,port); ACTIVE_ST=st
+   assert(run_ok("stty -F "..q(tty).." 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1"))
+   local serial=assert(io.open(tty,"r+b")); ACTIVE_SERIAL=serial

@@ -1,0 +1,87 @@
+--- generation260-v1/custom_mcu_host_generation260_v4.lua
++++ batch-verifier-v2/custom_mcu_host_generation260_batch_v2.lua
+@@ -6,6 +6,8 @@
+ local reader = assert(arg[2], "pinned witness-read-once path required")
+ local proof_gate = assert(arg[3], "pinned proof_gate.arm path required")
+ local bounded_proof = assert(os.getenv("G1_BOUNDED_PROOF"), "pinned bounded proof supervisor required")
++local batch_gate = assert(os.getenv("G1_BATCH_GATE"), "pinned batch gate required")
++local batch_supervisor = assert(os.getenv("G1_BATCH_SUPERVISOR"), "pinned batch supervisor required")
+ local health = assert(arg[4], "qualified health-check executable required")
+ local max_work = tonumber(arg[5] or "260")
+ local max_seconds = tonumber(arg[6] or "14400")
+@@ -312,6 +314,8 @@
+   assert(run_dir:match("^/tmp/[A-Za-z0-9_/%.-]+$") and
+          run_ok("test -d "..q(run_dir).." && test ! -L "..q(run_dir)))
+   RUN_DIR=run_dir
++  assert(sha(batch_supervisor)=="65dc379ff39a4f18d5a60226439325358afb2ce0e3d9891f386b84add7a20469","unreviewed batch supervisor")
++  assert(sha(batch_gate)=="eb1e28842a8e583882d24b3a1a8c662cb5ea5971893549522b2c963f03581a40","unreviewed ARM batch gate")
+   local start=mono(); emit({event="run_start",monotonic_ns=start,profile="async-generation260-compact-v1"})
+   local cfg,host,port=pool_config(); local st=connect_pool(cfg,host,port); ACTIVE_ST=st
+   assert(run_ok("stty -F "..q(tty).." 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1"))
+@@ -379,6 +383,41 @@
+     assert(native==0 or native==true or native==256 or native==1,
+            "proof verifier input/runtime failure")
+     return native==0 or native==true
++  end
++  local function batch_validate_result(candidates,result_path,validation_begin)
++    assert(#candidates<=260,"batch candidate count")
++    if #candidates==0 then return {} end
++    local matches={}
++    for first=1,#candidates,16 do
++      -- Fixed 5s child bound; leave its full budget within the shared 15s.
++      -- Conservative stop can reject a call that might have completed faster.
++      assert(mono()-validation_begin<=10000000000,"batch shared validation budget before chunk")
++      local last=math.min(first+15,#candidates)
++      local count=last-first+1
++      local command=q(batch_supervisor).." 5000 256 "..q(batch_gate).." "..q(result_path)
++      for i=first,last do
++        local path=run_dir.."/batch-work-"..string.format("%02d",i-first+1)..".bin"
++        file(path,candidates[i].frame)
++        command=command.." "..q(path)
++      end
++      assert(mono()-validation_begin<=10000000000,"batch shared validation budget after files")
++      local pipe=assert(io.popen(command.." 2>>"..q(run_dir.."/proof-failures.log")..
++                      "; rc=$?; printf '\nG1_BATCH_EXIT=%s\n' \"$rc\""))
++      local raw=pipe:read("*a") or ""; pipe:close()
++      assert(#raw<=256,"batch receipt budget")
++      local body,rc=raw:match("^(.-)\nG1_BATCH_EXIT=(%d+)\n$")
++      assert(rc=="0","batch verifier failed; exact-work state unknown")
++      local got,mask_hex=body:match("^checked=(%d+) matches=0x([0-9a-fA-F]+)\n$")
++      local mask=mask_hex and tonumber(mask_hex,16)
++      assert(tonumber(got)==count and mask and mask<2^count,"batch receipt malformed")
++      for bit=0,count-1 do
++        if math.floor(mask/2^bit)%2==1 then
++          matches[#matches+1]=candidates[first+bit]
++        end
++      end
++      assert(mono()-validation_begin<=15000000000,"batch shared validation deadline")
++    end
++    return matches
+   end
+   while mono()-start<max_seconds*1000000000 do
+     local now=mono()
+@@ -579,19 +618,20 @@
+             local result_path=run_dir.."/verify-result.bin"; file(result_path,frame)
+             append(run_dir.."/cmd04.frames",frame)
+             local result_hash=sha(result_path)
+-            local match={}
+-            local checked=0; local first_recent=math.max(1,#tracked-15)
++            local candidates={}
++            local first_recent=math.max(1,#tracked-15)
+             local validation_begin=mono()
+             for i,w in ipairs(tracked) do
+               local eligible=latest and w.pool_generation==pool_generation and
+                   w.job.height==latest.height and
+                   (w.job_key==job_key(latest) or mono()-w.sent_ns<=grace_ns)
+               if i>=first_recent or eligible then
+-                checked=checked+1
+-                if validate_result(frame,w) then match[#match+1]=w end
++                candidates[#candidates+1]=w
+                 assert(mono()-validation_begin<=15000000000,"proof validation wall bound exceeded")
+               end
+             end
++            local checked=#candidates
++            local match=batch_validate_result(candidates,result_path,validation_begin)
+             local validation_ns=mono()-validation_begin
+             local prior_pool_offset=st.offset
+             local deferred_pool_lines=poll_pool(st)

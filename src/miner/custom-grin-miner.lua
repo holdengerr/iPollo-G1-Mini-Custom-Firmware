@@ -338,6 +338,19 @@ stats = {
   fan_pwm_percent = 0,
   fan_pwm_duty = 0,
   fan_control_updated_at = "",
+  fan_decisions = 0,
+  fan_decision_temp_c = -999,
+  fan_decision_reason = "none",
+  fan_decision_percent = 0,
+  fan_decision_uptime_s = -1,
+  fan_peak_gap_s = -1,
+  fan_peak_gap_end_decision = 0,
+  fan_unclocked_decisions = 0,
+  fan_apply_attempt_decision = 0,
+  fan_apply_success_decision = 0,
+  fan_apply_attempts = 0,
+  fan_apply_successes = 0,
+  fan_apply_success_uptime_s = -1,
   fan_control_errors = {},
   mcu_ddr_raw = 0,
   mcu_ddr_raw_hex = "",
@@ -414,6 +427,10 @@ stats = {
   stale_job_work_suppressed = 0,
   template_requests = 0,
   pending_submit_timeouts = 0,
+  submit_fifo_ok = 0,
+  submit_fifo_uncertain = 0,
+  submit_pending = 0,
+  submit_abandoned = 0,
   duplicate_proof_suppressed = 0,
   stratum_pings = 0,
   stratum_client_reconnects = 0,
@@ -724,9 +741,62 @@ local function record_fan_error(msg)
   }, 10)
 end
 
-local last_sensor_poll_epoch = 0
+-- Never compare wall time or its fallback with elapsed fan deadlines.
+local fan_clock = {uart_at={}}
+local function fan_now()
+  local f = io.open("/proc/uptime", "r")
+  local line = f and f:read("*l") or ""
+  if f then f:close() end
+  local now = tonumber(line:match("^(%d+%.%d%d)%s"))
+  if not now or (fan_clock.last and now < fan_clock.last) then
+    fan_clock.bad_read = true
+    return nil
+  end
+  fan_clock.last = now
+  return now
+end
+fan_clock.start = fan_now()
+
+-- Timestamps mark serial:read return, not wire arrival or sensor conversion.
+-- Absolute runtime byte positions survive prefix removal and resynchronization.
+-- Keep only numeric read metadata, never copies of UART payloads.
+local function record_chunk(bytes)
+  local at = fan_now()
+  local first = stats.uart_runtime_rx_bytes + 1
+  stats.uart_runtime_rx_bytes = first + bytes - 1
+  stats.uart_rx_chunks = (stats.uart_rx_chunks or 0) + 1
+  stats.uart_rx_last_s = at or -1
+  fan_clock.reads = fan_clock.reads or {}
+  fan_clock.reads[stats.uart_rx_chunks % 64] = {
+    first=first, last=stats.uart_runtime_rx_bytes, at=at, wall=os.time()
+  }
+end
+
+local function status_origin(last, now)
+  local first_read, last_read
+  for _, r in pairs(fan_clock.reads or {}) do
+    if r.first <= last-7 and last-7 <= r.last then first_read = r end
+    if r.first <= last and last <= r.last then last_read = r end
+  end
+  stats.uart_status_end_byte = last
+  stats.uart_status_decode_s = now or -1
+  stats.uart_status_first_read_s = first_read and first_read.at or -1
+  stats.uart_status_last_read_s = last_read and last_read.at or -1
+  if not now or not first_read or not first_read.at or not last_read or
+      not last_read.at or first_read.at > last_read.at or last_read.at > now then
+    stats.uart_status_untracked = (stats.uart_status_untracked or 0) + 1
+    return nil
+  end
+  stats.uart_status_max_buffer_s = math.max(stats.uart_status_max_buffer_s or 0, now-first_read.at)
+  if now-first_read.at > FAN_TEMP_FAILSAFE_SECONDS then
+    stats.uart_status_expired = (stats.uart_status_expired or 0) + 1
+    return nil
+  end
+  return first_read
+end
+local last_sensor_poll_epoch = nil
 local last_valid_live_temp_epoch = nil
-local last_status_frame_epoch = 0
+local last_valid_fan_temp_epoch = nil
 local max_valid_temp
 
 local function parse_temp_value(raw)
@@ -737,9 +807,18 @@ local function parse_temp_value(raw)
   return n
 end
 
-local function poll_live_sensors(force)
-  local now = os.time()
-  if not force and now - last_sensor_poll_epoch < SENSOR_POLL_INTERVAL_SECONDS then
+local function uart_temps(now)
+  local temps = {}
+  for chip, at in pairs(fan_clock.uart_at) do
+    if now - at <= FAN_TEMP_FAILSAFE_SECONDS then
+      temps[#temps + 1] = stats.chip_temps_c[chip]
+    end
+  end
+  return temps
+end
+
+local function poll_live_sensors(now, force)
+  if not force and last_sensor_poll_epoch and now - last_sensor_poll_epoch < SENSOR_POLL_INTERVAL_SECONDS then
     return #stats.board_temps_c > 0
   end
   last_sensor_poll_epoch = now
@@ -757,21 +836,33 @@ local function poll_live_sensors(force)
     end
   end
 
-  if #temps > 0 then
+  local live = max_valid_temp(temps)
+  if live then
+    last_valid_live_temp_epoch = now
+    last_valid_fan_temp_epoch = now
+    fan_clock.live = live
+  end
+  local uart = uart_temps(now)
+  local chip = max_valid_temp(uart)
+  if chip and (not live or chip >= live) then
+    stats.board_temps_c = uart
+    stats.sensor_temps_c = uart
+    stats.sensor_paths = {}
+    stats.chip_temp_c = chip
+    stats.temp = string.format("%.1f", chip)
+    stats.sensor_source = "uart_status"
+    stats.sensor_updated_at = fan_clock.uart_display_time
+    return true
+  end
+  if live then
     stats.board_temps_c = temps
     stats.sensor_temps_c = temps
     stats.sensor_paths = paths
-    stats.chip_temp_c = max_valid_temp(temps) or temps[1]
+    stats.chip_temp_c = live
     stats.temp = string.format("%.1f", stats.chip_temp_c)
     stats.sensor_source = "live_sysfs"
     stats.sensor_updated_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
-    last_valid_live_temp_epoch = now
     return true
-  end
-
-  if last_status_frame_epoch > 0 and now - last_status_frame_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
-    stats.sensor_source = "uart_status"
-    return #stats.board_temps_c > 0
   end
 
   stats.board_temps_c = {}
@@ -825,8 +916,7 @@ local function decode_uart_status_temp(frame)
   }
 end
 
-local last_valid_fan_temp_epoch = nil
-local last_fan_control_epoch = 0
+local last_fan_control_epoch = nil
 local last_fan_pwm_percent = nil
 local last_fan_pwm_apply_epoch = 0
 
@@ -846,60 +936,152 @@ local function apply_fan_pwm(percent)
   return true, duty
 end
 
-local function maybe_update_fan_control()
-  if not fan_auto_enabled then return end
-  local now = os.time()
-  if now - last_fan_control_epoch < FAN_CONTROL_INTERVAL_SECONDS then return end
-  last_fan_control_epoch = now
-
-  poll_live_sensors(false)
-  local control_temp = max_valid_temp(stats.board_temps_c)
-  local fan_percent = nil
-  if control_temp then
-    last_valid_fan_temp_epoch = now
-    stats.fan_control_temp_c = control_temp
-    if control_temp >= fan_hard_c then
-      fan_percent = fan_max_percent
-    else
-      fan_percent = fan_min_percent + ((control_temp - fan_target_c) * 8)
-      if fan_percent < fan_min_percent then fan_percent = fan_min_percent end
-      if fan_percent > fan_max_percent then fan_percent = fan_max_percent end
-    end
-  elseif last_valid_live_temp_epoch and now - last_valid_live_temp_epoch > FAN_TEMP_FAILSAFE_SECONDS then
-    fan_percent = fan_max_percent
-    stats.sensor_source = "missing"
-    record_fan_error("live_temp_stale_failsafe")
-  elseif (not last_valid_fan_temp_epoch) and now - start_time > FAN_TEMP_FAILSAFE_SECONDS then
-    fan_percent = fan_max_percent
-    stats.sensor_source = "missing"
-    record_fan_error("live_temp_missing_failsafe")
-  elseif not last_valid_fan_temp_epoch then
-    stats.sensor_source = "missing"
-    record_fan_error("no_live_temp")
-    return
-  end
-
-  if not fan_percent then return end
+local function command_fan(fan_percent, now, reason, temp)
   if fan_percent < 30 then fan_percent = 30 end
   if fan_percent > 100 then fan_percent = 100 end
   fan_percent = math.floor(fan_percent + 0.5)
 
   local duty = math.floor(fan_percent * 40000 / 100 + 0.5)
+  -- A fresh status, a decision and a successful helper call are distinct.
+  -- Uptime is sampled at decision entry. -1 means no usable time.
+  stats.fan_decisions = (stats.fan_decisions or 0) + 1
+  -- A later sensor update may change fan_control_temp_c between decisions.
+  -- -999 is outside the sensor range and marks a non-temperature fallback.
+  stats.fan_decision_temp_c = temp or -999
+  stats.fan_decision_reason = reason
+  stats.fan_decision_percent = fan_percent
+  -- Ordinary turns use pre-poll uptime. This gap describes recorded decision
+  -- stamps only, never actual command latency or physical fan response.
+  -- Retain the largest observed interval across stats publications. A missing
+  -- clock breaks the series. Never count a gap to startup or across an outage.
+  local previous = stats.fan_decision_uptime_s
+  if not now then
+    stats.fan_unclocked_decisions = (stats.fan_unclocked_decisions or 0) + 1
+  elseif previous and previous >= 0 and now >= previous then
+    local gap = now - previous
+    if gap > (stats.fan_peak_gap_s or -1) then
+      stats.fan_peak_gap_s = gap
+      stats.fan_peak_gap_end_decision = stats.fan_decisions
+    end
+  end
+  stats.fan_decision_uptime_s = now or -1
   local ok = true
-  if fan_percent ~= last_fan_pwm_percent or now - last_fan_pwm_apply_epoch >= FAN_PWM_REAPPLY_SECONDS then
+  if not now or fan_percent ~= last_fan_pwm_percent or not last_fan_pwm_apply_epoch or
+      now - last_fan_pwm_apply_epoch >= FAN_PWM_REAPPLY_SECONDS then
+    stats.fan_apply_attempts = (stats.fan_apply_attempts or 0) + 1
+    stats.fan_apply_attempt_decision = stats.fan_decisions
     ok, duty = apply_fan_pwm(fan_percent)
     if ok then
+      stats.fan_apply_successes = (stats.fan_apply_successes or 0) + 1
+      stats.fan_apply_success_decision = stats.fan_decisions
+      stats.fan_apply_success_uptime_s = now or -1
       last_fan_pwm_percent = fan_percent
       last_fan_pwm_apply_epoch = now
     end
+  end
+  if not ok then
+    stats.fan_pwm_source = "pwm_apply_failed"
+    last_fan_pwm_percent = nil
+    return
   end
   stats.fan_pwm_percent = fan_percent
   stats.fan_pwm_duty = duty
   stats.fan_pwm_source = "pwm_control"
   stats.fan_control_updated_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
-  if not ok and (not last_valid_fan_temp_epoch or now - last_valid_fan_temp_epoch > FAN_TEMP_FAILSAFE_SECONDS) then
-    stats.fan_pwm_percent = fan_max_percent
-    stats.fan_pwm_duty = math.floor(fan_max_percent * 40000 / 100 + 0.5)
+end
+
+function fan_clock.unavailable()
+  fan_clock.bad_read = false
+  fan_clock.recovered_at = nil
+  if not fan_clock.fault then
+    fan_clock.fault = true
+    record_fan_error("fan_clock_unavailable")
+    command_fan(fan_max_percent, nil, "clock_unavailable")
+    fan_clock.retry = stats.fan_pwm_source == "pwm_apply_failed"
+  end
+end
+
+local function maybe_update_fan_control()
+  if not fan_auto_enabled then return end
+  local now = fan_now()
+  -- No elapsed-time retry schedule is trustworthy during clock loss.
+  -- Allow one further attempt on the next turn only if the first failed.
+  if fan_clock.retry then
+    fan_clock.retry = false
+    command_fan(fan_max_percent, nil, "clock_retry")
+  end
+  if not now or fan_clock.bad_read then return fan_clock.unavailable() end
+  local restored = fan_clock.fault
+  if restored then
+    -- Intermittent failures must not alternate high and low requests.
+    fan_clock.recovered_at = fan_clock.recovered_at or now
+    if now - fan_clock.recovered_at < FAN_CONTROL_INTERVAL_SECONDS then return end
+  end
+  fan_clock.fault = false
+  if fan_clock.rx_fault then
+    -- A valid elapsed clock permits retries even if stale frames keep coming.
+    if not fan_clock.rx_attempt or now - fan_clock.rx_attempt >= FAN_CONTROL_INTERVAL_SECONDS then
+      fan_clock.rx_attempt = now
+      last_fan_control_epoch = now
+      command_fan(fan_max_percent, now, "status_age")
+    end
+    return
+  end
+  local origin = last_valid_fan_temp_epoch or fan_clock.start
+  local expired = not origin or now - origin > FAN_TEMP_FAILSAFE_SECONDS
+  local new_expiry = expired and (not last_fan_control_epoch or
+    (origin and last_fan_control_epoch <= origin + FAN_TEMP_FAILSAFE_SECONDS))
+  local urgent = not fan_clock.hot and stats.fan_control_temp_c >= fan_hard_c
+  if not (restored or urgent or new_expiry) and last_fan_control_epoch and
+      now - last_fan_control_epoch < FAN_CONTROL_INTERVAL_SECONDS then return end
+  last_fan_control_epoch = now
+  if urgent and not expired then
+    -- A newly hot status must not wait behind a sysfs subprocess.
+    fan_clock.hot = true
+    command_fan(fan_max_percent, now, "hot_status", stats.fan_control_temp_c)
+    return
+  end
+
+  -- Never wait for a sysfs subprocess before acting on expired input.
+  -- Even if the poll recovers a sample, keep this decision for one interval.
+  if expired then
+    command_fan(fan_max_percent, now, "sensor_timeout")
+  end
+  poll_live_sensors(now, expired or restored)
+  -- The sysfs subprocess can outlast the original input's remaining lifetime.
+  -- Keep the high request through this turn even if the poll recovered data.
+  local returned = fan_now()
+  -- Preserve hot observations for fault reporting even on a fallback path.
+  -- A cool result must not clear a previous alarm while timing is uncertain.
+  local observed = max_valid_temp(stats.board_temps_c)
+  if observed and observed >= fan_hard_c then
+    stats.fan_control_temp_c = math.max(stats.fan_control_temp_c, observed)
+  end
+  if not returned or fan_clock.bad_read then return fan_clock.unavailable() end
+  if not expired and returned - origin > FAN_TEMP_FAILSAFE_SECONDS then
+    last_fan_control_epoch = returned
+    command_fan(fan_max_percent, returned, "poll_timeout")
+    return
+  end
+  now = returned
+  local control_temp = observed
+  if last_valid_live_temp_epoch and now - last_valid_live_temp_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
+    control_temp = math.max(control_temp or 0, fan_clock.live)
+  end
+  fan_clock.hot = control_temp and control_temp >= fan_hard_c
+  if control_temp then
+    stats.fan_control_temp_c = control_temp
+    if expired then return end
+    local percent = fan_min_percent + ((control_temp - fan_target_c) * 8)
+    command_fan(fan_clock.hot and fan_max_percent or math.max(fan_min_percent, math.min(percent, fan_max_percent)), now,
+                fan_clock.hot and "hot_sample" or "curve", control_temp)
+  elseif expired then
+    stats.fan_control_temp_c = 0
+    stats.sensor_source = "missing"
+    record_fan_error(last_valid_fan_temp_epoch and "live_temp_stale_failsafe" or "live_temp_missing_failsafe")
+  elseif not last_valid_fan_temp_epoch then
+    stats.sensor_source = "missing"
+    record_fan_error("no_live_temp")
   end
 end
 
@@ -1300,6 +1482,17 @@ local function update_fault_state(status, now)
   if uptime > 60 and not stats.stratum_connected then add("stratum_disconnected") end
   if uptime > 120 and stats.seconds_since_valid_job > 120 then add("no_recent_job") end
   if uptime > 180 and stats.seconds_since_last_result > 180 then add("no_recent_results") end
+  if fan_auto_enabled then
+    local elapsed = fan_now()
+    local origin = last_valid_fan_temp_epoch or fan_clock.start
+    if not elapsed or fan_clock.fault then add("fan_clock_unavailable") end
+    if fan_clock.rx_fault then add("fan_status_age_unknown_or_expired") end
+    local known = elapsed or fan_clock.last
+    if known and (not origin or known - origin > FAN_TEMP_FAILSAFE_SECONDS) then
+      add("fan_temp_stale")
+    end
+    if stats.fan_pwm_source == "pwm_apply_failed" then add("fan_pwm_apply_failed") end
+  end
   if tonumber(stats.fan_control_temp_c) and tonumber(stats.fan_control_temp_c) >= fan_hard_c then add("high_temp") end
   if stats.mcu_progress_counter_resets and stats.mcu_progress_counter_resets > 0 then add("mcu_progress_reset") end
   if stats.mcu_grin_reset_count and stats.mcu_grin_reset_count > 0 then add("mcu_grin_reset") end
@@ -1381,18 +1574,28 @@ local function write_stats(status)
   if stats.last_accept_epoch then stats.seconds_since_last_accept = now - stats.last_accept_epoch end
   if stats.last_stratum_byte_epoch then stats.seconds_since_stratum_byte = now - stats.last_stratum_byte_epoch end
   if stats.last_valid_job_epoch then stats.seconds_since_valid_job = now - stats.last_valid_job_epoch end
+  stats.fan_input_uptime_s = last_valid_fan_temp_epoch or -1
+  stats.fan_input_limit_s = FAN_TEMP_FAILSAFE_SECONDS
   update_fault_state(stats.status, now)
   local tmp = stats_path .. ".tmp"
   local f = io.open(tmp, "w")
   if f then
+    stats.stats_encode_start_s = fan_now() or -1
     stats.stats_payload_bytes = 0
     local payload = json.encode(stats)
     stats.stats_payload_bytes = #payload
     payload = json.encode(stats)
-    f:write(payload)
-    f:write("\n")
-    f:close()
-    os.execute("mv " .. shell_quote(tmp) .. " " .. shell_quote(stats_path))
+    local written = f:write(payload, "\n")
+    local closed = f:close()
+    if written and closed and os.execute("mv " .. shell_quote(tmp) .. " " .. shell_quote(stats_path)) == 0 then
+      -- Visible in the next publication, since this one is already closed.
+      stats.previous_publish_done_s = fan_now() or -1
+      stats.previous_encode_start_s = stats.stats_encode_start_s
+    else
+      stats.stats_publish_errors = (stats.stats_publish_errors or 0) + 1
+    end
+  else
+    stats.stats_publish_errors = (stats.stats_publish_errors or 0) + 1
   end
 end
 
@@ -1420,26 +1623,52 @@ local function stratum_alive(st)
   return ok == true or ok == 0
 end
 
+-- Only change SIGPIPE around FIFO I/O. Preserve an inherited ignore
+-- disposition and never replace a custom handler.
+local function fifo_guard()
+  local status = assert(io.open("/proc/self/status", "r"))
+  local text = status:read("*a")
+  status:close()
+  local function pipe_bit(field)
+    local mask = assert(text:match(field .. ":%s*(%x+)"))
+    return math.floor(tonumber(mask:sub(-4),16)/4096)%2 == 1
+  end
+  assert(not pipe_bit("SigCgt"))
+  local inherited = pipe_bit("SigIgn")
+  -- Loading the packaged nixio module itself can ignore SIGPIPE.
+  local n = require("nixio")
+  assert(n.const.SIGPIPE == 13)
+  return function(fn)
+    if not inherited then assert(n.signal(13, "ign")) end
+    local ok, result = pcall(fn)
+    if not inherited then assert(n.signal(13, "dfl")) end
+    return ok and result
+  end
+end
+
+local fifo_call
+local function stratum_send_raw(st, raw)
+  fifo_call = fifo_call or fifo_guard()
+  if not st or not st.writer or st.write_failed then return false end
+  local flushed = fifo_call(function()
+    if not st.writer:write(raw, "\n") then return false end
+    return st.writer:flush()
+  end)
+  if flushed then return true end
+  -- Partial output is uncertain. Keep the failed stream closed to new writes.
+  st.write_failed = true
+  st.failure_at = fan_now()
+  stats.stratum_connected = false
+  return false
+end
+
 local function stratum_send(st, method, params_raw)
   if not st or not st.writer then return nil, "" end
   local id = tostring(st.next_id)
   st.next_id = st.next_id + 1
   local raw = '{"jsonrpc":"2.0","method":"' .. method .. '","id":"' .. id .. '","params":' .. params_raw .. '}'
-  local ok = pcall(function()
-    st.writer:write(raw, "\n")
-    st.writer:flush()
-  end)
-  if not ok then return nil, raw end
+  if not stratum_send_raw(st, raw) then return nil, raw end
   return id, raw
-end
-
-local function stratum_send_raw(st, raw)
-  if not st or not st.writer then return false end
-  local ok = pcall(function()
-    st.writer:write(raw, "\n")
-    st.writer:flush()
-  end)
-  return ok
 end
 
 local function stratum_send_response(st, id, result_raw)
@@ -1449,6 +1678,7 @@ local function stratum_send_response(st, id, result_raw)
 end
 
 local function stratum_poll(st)
+  if st.write_failed then return {} end
   local f = io.open(st.out_file, "r")
   if not f then return {} end
   f:seek("set", st.offset)
@@ -1477,7 +1707,7 @@ local function stratum_poll(st)
 end
 
 local function stratum_stop(st)
-  if st and st.writer then pcall(function() st.writer:close() end) end
+  if st and st.writer then (fifo_call or fifo_guard())(function() st.writer:close() end) end
   if st and st.pid_file then
     os.execute("kill $(cat " .. shell_quote(st.pid_file) .. " 2>/dev/null) >/dev/null 2>&1 || true")
     os.execute("rm -f " .. shell_quote(st.in_fifo or "") .. " " .. shell_quote(st.out_file or "") .. " " .. shell_quote(st.pid_file or ""))
@@ -1525,7 +1755,64 @@ local function valid_stratum_job(j)
   return j and tostring(j.job_id or "") ~= "" and tostring(j.pre_pow or "") ~= ""
 end
 
+-- Process-local comparison only. Never use history for admission or ACKs.
+-- Classify each bad reply by the strongest match in the last 12 good ones.
+local function result_history()
+  -- A positive sequence number stays truthy after its proof leaves the ring.
+  local sent, sequence = {}, 0
+  local repeats = {same = 0, changed = 0, unavailable = 0}
+  stats.submit_key_proof_comparison = repeats
+  local recent, next_slot = {}, 1
+  local counts = {body = 0, nonce_proof = 0, prefix_only = 0, unseen = 0}
+  stats.bad_result_vs_prior_good = counts
+  local bytes = unpack or table.unpack
+  local adjacent = {body = 0, nonce_proof = 0, proof_changed = 0, nonce_changed = 0, missing = 0}
+  stats.adjacent_suppressed_vs_previous = adjacent
+  return function(frame, good, suppressed)
+    local body = string.char(bytes(frame, 1, 184))
+    if good then
+      if suppressed then
+        local prior = recent[(next_slot - 2) % 12 + 1]
+        local key = "missing"
+        if prior then
+          if prior == body then key = "body"
+          elseif prior:sub(5, 12) ~= body:sub(5, 12) then key = "nonce_changed"
+          elseif prior:sub(13, 180) ~= body:sub(13, 180) then key = "proof_changed"
+          else key = "nonce_proof" end
+        end
+        adjacent[key] = adjacent[key] + 1
+      end
+      recent[next_slot] = body
+      next_slot = next_slot % 12 + 1
+      return
+    end
+    local key = "unseen"
+    for _, prior in ipairs(recent) do
+      if prior == body then key = "body"; break end
+      if prior:sub(5, 180) == body:sub(5, 180) then
+        key = "nonce_proof"
+      elseif key == "unseen" and prior:sub(1, 32) == body:sub(1, 32) then
+        key = "prefix_only"
+      end
+    end
+    counts[key] = counts[key] + 1
+  end, function(frame, previous, record)
+    if record then
+      sequence = sequence + 1
+      sent[(sequence - 1) % 12 + 1] = string.char(bytes(frame, 13, 180))
+      return sequence
+    end
+    local key = "unavailable"
+    if previous and sequence - previous < 12 then
+      local proof = sent[(previous - 1) % 12 + 1]
+      key = proof == string.char(bytes(frame, 13, 180)) and "same" or "changed"
+    end
+    repeats[key] = repeats[key] + 1
+  end
+end
+
 local function main()
+  local observe_result, observe_submit = result_history()
   if cfg.url == "" or cfg.user == "" then error("missing pool config") end
   emit({event = "miner_start", duration = duration, dwell = dwell, pool = cfg.url})
   ddr_load_accounting()
@@ -1533,13 +1820,18 @@ local function main()
   write_stats("starting")
 
   local pending_submit = {}
+  local function abandon_pending()
+    stats.submit_abandoned = stats.submit_abandoned + stats.submit_pending
+    stats.submit_pending = 0
+    pending_submit = {}
+  end
   local st = nil
   local gjt_id = nil
   local awaiting_valid_job_epoch = nil
   local diag_state = { pool_generation = 0, send_seq = 0, pruned_jobs = {}, pruned_by_alias = {}, sent_work = {}, sent_by_alias = {}, alias_owners = {}, collision_by_alias = {}, result_signatures = {}, result_signature_order = {}, result_tail_keys = {}, result_tail_key_order = {}, result_tail_quarantine = {}, last_stock_tail_key = "", last_stock_tail_at = "", last_result_signature = "" }
   local function connect_stratum(reason)
     if st then stratum_stop(st) end
-    pending_submit = {}
+    abandon_pending()
     diag_state.pool_generation = diag_state.pool_generation + 1
     st = stratum_start(cfg.url)
     if reason ~= "startup" then stats.stratum_reconnects = stats.stratum_reconnects + 1 end
@@ -1549,12 +1841,16 @@ local function main()
     stats.last_stratum_byte_time = os.date("!%Y-%m-%dT%H:%M:%SZ")
     awaiting_valid_job_epoch = os.time()
     stratum_send(st, "login", '{"login":"' .. json_escape(cfg.user) .. '","pass":"' .. json_escape(cfg.password ~= "" and cfg.password or "x") .. '","agent":"custom-g1-lua/0.1"}')
+    gjt_id = nil
+    if st.write_failed then return end
     gjt_id = stratum_send(st, "getjobtemplate", "null")
+    if st.write_failed then return end
     stats.template_requests = stats.template_requests + 1
     emit({event = "stratum_connect", reason = reason or "startup", template_id = gjt_id})
   end
 
   connect_stratum("startup")
+  if st.write_failed then stratum_stop(st); error("pool FIFO startup write failed") end
   local initial_job = nil
   local deadline = os.time() + 30
   while os.time() < deadline and not initial_job do
@@ -1577,8 +1873,12 @@ local function main()
   write_stats("starting")
   stop_stock()
   os.execute("stty -F " .. shell_quote(tty) .. " 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1")
-  local serial = io.open(tty, "r+b")
+  -- musl close-on-exec keeps stats and sensor helpers off the mining UART.
+  local serial = io.open(tty, "r+be")
   if not serial then error("failed to open " .. tty) end
+  -- A reply on this update stream discards unread stdio lookahead.
+  -- Keep the only receive buffer in the reader, including during drain.
+  assert(serial:setvbuf("no"))
   drain_serial(serial, 2000)
   send_frame(serial, "algo-grin", hex_to_bytes(algo_frame_hex))
 
@@ -2012,6 +2312,7 @@ local function main()
     for id, item in pairs(pending_submit) do
       if item.sent_epoch and now - item.sent_epoch > PENDING_SUBMIT_TIMEOUT_SECONDS then
         pending_submit[id] = nil
+        stats.submit_pending = stats.submit_pending - 1
         stats.pending_submit_timeouts = stats.pending_submit_timeouts + 1
       end
     end
@@ -2632,12 +2933,20 @@ local function main()
     prune_pending_submit()
     prune_submitted_proofs()
     local now_for_watchdog = os.time()
-    local stratum_dead = not stratum_alive(st)
+    local stratum_dead = st.write_failed or not stratum_alive(st)
+    local retry_due = true
+    if st.write_failed then
+      local elapsed = fan_now()
+      if not elapsed or not st.failure_at or elapsed < st.failure_at then
+        st.failure_at = elapsed
+      end
+      retry_due = elapsed and elapsed - st.failure_at >= 5
+    end
     local no_stratum_bytes = stats.last_stratum_byte_epoch and now_for_watchdog - stats.last_stratum_byte_epoch > STRATUM_WATCHDOG_SECONDS
     local no_valid_job = (awaiting_valid_job_epoch and now_for_watchdog - awaiting_valid_job_epoch > STRATUM_WATCHDOG_SECONDS)
       or ((not awaiting_valid_job_epoch) and stats.last_valid_job_epoch and now_for_watchdog - stats.last_valid_job_epoch > STRATUM_WATCHDOG_SECONDS)
-    if stratum_dead or no_stratum_bytes or no_valid_job then
-      local reason = stratum_dead and "nc_dead" or (no_stratum_bytes and "stratum_byte_timeout" or "valid_job_timeout")
+    if retry_due and (stratum_dead or no_stratum_bytes or no_valid_job) then
+      local reason = st.write_failed and "fifo_write_failed" or stratum_dead and "nc_dead" or (no_stratum_bytes and "stratum_byte_timeout" or "valid_job_timeout")
       stats.stratum_connected = false
       stats.stratum_disconnect_reason = reason
       latest_job = nil
@@ -2645,7 +2954,7 @@ local function main()
       last_difficulty = nil
       last_pre_pow = nil
       last_work_frames = {}
-      pending_submit = {}
+      abandon_pending()
       submitted = {}
       write_stats("running")
       emit({event = "stratum_watchdog_reconnect", reason = reason})
@@ -2660,13 +2969,16 @@ local function main()
           stats.stratum_connected = false
           stats.stratum_disconnect_reason = "client.reconnect"
           latest_job = nil
-          pending_submit = {}
+          abandon_pending()
           submitted = {}
           if obj.id ~= nil then stratum_send_response(st, obj.id, "true") end
+          last_job_id, last_difficulty, last_pre_pow = nil, nil, nil
+          last_work_frames = {}
           connect_stratum("client.reconnect")
+          break -- remaining lines belong to the previous pool generation
         elseif obj.method == "mining.ping" or obj.method == "ping" then
           stats.stratum_pings = stats.stratum_pings + 1
-          if obj.id ~= nil then stratum_send_response(st, obj.id, '"pong"') end
+          if obj.id ~= nil and not stratum_send_response(st, obj.id, '"pong"') then break end
         elseif tostring(obj.id or "") == tostring(gjt_id) and valid_stratum_job(obj.result) then
           local new_job = obj.result
           stats.last_valid_job_epoch = os.time()
@@ -2790,6 +3102,7 @@ local function main()
             end
           end
           pending_submit[tostring(obj.id)] = nil
+          stats.submit_pending = stats.submit_pending - 1
           write_stats("running")
           emit({event = "submit_response", id = obj.id, result = obj.result or "", error = obj.error})
         end
@@ -2798,7 +3111,7 @@ local function main()
 
     local chunk = serial:read(256)
     if chunk and #chunk > 0 then
-      stats.uart_runtime_rx_bytes = stats.uart_runtime_rx_bytes + #chunk
+      record_chunk(#chunk)
       for i = 1, #chunk do buf[#buf + 1] = string.byte(chunk, i) end
     end
     -- Drain coalesced frames even when the next serial read is empty.
@@ -2889,6 +3202,11 @@ local function main()
               }, DIAG_HEAVY_SAMPLE_LIMIT)
               emit({event = "cmd01", lane = lane, chip = chip, value_hex = value_hex})
               write_stats("running")
+            elseif frame[3] == 0x03 and frame[4] == 0 and frame[5] == 0xa4 and frame[6] == 0xa4 then
+              -- CRC-checked A4 control reply precedes initialization. Its
+              -- payload is not a sensor conversion, even if numerically plausible.
+              stats.uart_frame_type_counts.cmd03 = (stats.uart_frame_type_counts.cmd03 or 0) + 1
+              stats.uart_a4_replies = (stats.uart_a4_replies or 0) + 1
             elseif frame[3] == 0x03 then
               local now_status = os.time()
               local chip = frame[4] or 0
@@ -2897,22 +3215,32 @@ local function main()
               stats.uart_status_frames = stats.uart_status_frames + 1
               stats.last_status_frame_epoch = now_status
               stats.last_status_frame_time = os.date("!%Y-%m-%dT%H:%M:%SZ")
-              last_status_frame_epoch = now_status
               stats.chip_status[chip + 1] = true
-              if decoded.temp_c then
+              local sampled_at = fan_now()
+              local origin = status_origin(stats.uart_runtime_rx_bytes - #buf, sampled_at)
+              if not origin then
+                if sampled_at then fan_clock.rx_fault = true end
+                maybe_update_fan_control()
+              elseif decoded.temp_c and decoded.temp_c > 0 then
+                fan_clock.rx_fault, fan_clock.rx_attempt = false, nil
                 stats.chip_temps_c[chip + 1] = decoded.temp_c
-                local temps = {}
-                for _, v in pairs(stats.chip_temps_c) do
-                  if tonumber(v) then temps[#temps + 1] = tonumber(v) end
-                end
+                fan_clock.uart_at[chip + 1] = origin.at
+                fan_clock.uart_display_time = os.date("!%Y-%m-%dT%H:%M:%SZ", origin.wall)
+                local temps = uart_temps(sampled_at)
                 stats.board_temps_c = temps
                 stats.sensor_temps_c = temps
                 stats.chip_temp_c = max_valid_temp(temps) or decoded.temp_c
                 stats.fan_control_temp_c = stats.chip_temp_c
+                if last_valid_live_temp_epoch and sampled_at - last_valid_live_temp_epoch <= FAN_TEMP_FAILSAFE_SECONDS then
+                  stats.fan_control_temp_c = math.max(stats.fan_control_temp_c, fan_clock.live)
+                end
                 stats.temp = string.format("%.1f", stats.chip_temp_c)
                 stats.sensor_source = "uart_status"
-                stats.sensor_updated_at = stats.last_status_frame_time
-                last_valid_fan_temp_epoch = now_status
+                stats.sensor_updated_at = fan_clock.uart_display_time
+                last_valid_fan_temp_epoch = math.max(last_valid_fan_temp_epoch or 0, origin.at)
+                if stats.fan_control_temp_c >= fan_hard_c and not fan_clock.hot then
+                  maybe_update_fan_control()
+                end
               end
               push_bounded(stats.status_frame_samples, {
                 at = stats.last_status_frame_time,
@@ -2967,6 +3295,7 @@ local function main()
               elseif tail_matches_previous then
                 stats.adjacent_duplicate_tail_only_ignored = stats.adjacent_duplicate_tail_only_ignored + 1
               end
+              observe_result(frame, true, stock_adjacent_duplicate)
               diag_state.last_stock_tail_key = result_diag.stock_tail_key or ""
               diag_state.last_stock_tail_at = result_diag.at
               diag_state.last_result_signature = result_diag.signature or ""
@@ -3220,12 +3549,14 @@ local function main()
                     local sent = stratum_send_raw(st, raw)
                     if sent then
                       if matched_alias_kind == "mid4" then stats.result_mid4_alias_submits = stats.result_mid4_alias_submits + 1 end
-                      submitted[key] = true
+                      submitted[key] = observe_submit(frame, nil, true)
                       submitted_proofs[proof_key] = now
                       adjacent_duplicate_burst_count = 0
                       adjacent_duplicate_burst_epoch = 0
                       stats.adjacent_duplicate_burst_count = 0
                       local sig_item = note_result_signature(result_diag, "pending", job, submit_id)
+                      stats.submit_fifo_ok = stats.submit_fifo_ok + 1
+                      stats.submit_pending = stats.submit_pending + 1
                       pending_submit[submit_id] = {
                         id6 = job.id6,
                         nonce_hex = nonce_hex,
@@ -3247,6 +3578,7 @@ local function main()
                     else
                       stats.stratum_connected = false
                       stats.stratum_disconnect_reason = "submit_write_failed"
+                      stats.submit_fifo_uncertain = stats.submit_fifo_uncertain + 1
                       stats.skipped_results = stats.skipped_results + 1
                     end
                   else
@@ -3257,6 +3589,7 @@ local function main()
                   local sig_item = note_result_signature(result_diag, "suppressed", job, "")
                   local dup_diag = classify_duplicate_result(result_diag, job, sig_item, "after_submit")
                   stats.duplicate_submit_key_repeat = stats.duplicate_submit_key_repeat + 1
+                  observe_submit(frame, submitted[key], false)
                   stats.duplicate_result_frames = stats.duplicate_result_frames + 1
                   if matched_alias_kind == "mid4" then stats.result_mid4_alias_duplicates = stats.result_mid4_alias_duplicates + 1 end
                   ddr_account_event("duplicates_by_ddr", 1)
@@ -3396,6 +3729,7 @@ local function main()
               if recover_candidate then
                 stats.crc_resync_recovered_frames = stats.crc_resync_recovered_frames + 1
               end
+              observe_result(buf, false)
               for _ = 1, discard_amount do table.remove(buf, 1) end
               write_stats("running")
             elseif buf[3] == 0x01 then
@@ -3449,7 +3783,7 @@ local function main()
     end
     if enable_soft_refresh then maybe_soft_refresh() end
     local now_ms = monotonic_ms()
-    if resend_interval_ms > 0 and serial and #last_work_frames > 0 and now_ms - last_resend_ms >= resend_interval_ms then
+    if stats.stratum_connected and not st.write_failed and resend_interval_ms > 0 and serial and #last_work_frames > 0 and now_ms - last_resend_ms >= resend_interval_ms then
       last_resend_ms = now_ms
       stats.resends = stats.resends + 1
       stats.last_resend_time = os.date("!%Y-%m-%dT%H:%M:%SZ")

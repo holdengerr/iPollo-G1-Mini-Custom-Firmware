@@ -1,0 +1,13 @@
+--- pinned rail host
++++ pool reply integrity v1
+@@ -383,7 +383,9 @@
+         local id=tostring(obj.id or "")
+         if pending[id] then
+           local p=pending[id]; pending[id]=nil
+-          local accepted=obj.result=="ok"
++          local accepted=obj.result=="ok" and
++                         (obj.error==nil or obj.error==json.null) and
++                         obj.method==nil and obj.params==nil
+           emit({event="pool_response",submit_id=id,pool_accepted=accepted,
+                 rejection_text=obj.error and json.encode(obj.error) or
+                                (accepted and "" or tostring(obj.result or "unknown")),
