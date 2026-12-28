@@ -1,0 +1,33 @@
+#!/bin/sh
+# Power API, version 1. See docs/developer/power-api.md.
+# GET: status, no login needed (as custom-miner-status). POST action=stop|start|restart|startup&value=mining|standby: g1-admin login.
+P=/usr/bin/g1power
+reply() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' "$1" "$2"; exit 0; }
+session() {
+	sid=$(printf '%s' "$HTTP_COOKIE" | tr ';' '\n' | sed -n 's/^ *g1m_admin_sid=\([A-Za-z0-9]*\).*/\1/p' | head -1)
+	[ -n "$sid" ] || return 1
+	ts=$(sed -n 1p "/tmp/g1m-admin-sessions/$sid.session" 2>/dev/null)
+	case "$ts" in ''|*[!0-9]*) return 1 ;; esac
+	[ $(($(date +%s) - ts)) -le 604800 ]
+}
+case "$REQUEST_METHOD" in
+GET) reply "200 OK" "$($P status)" ;;
+POST) ;;
+*) reply "405 Method Not Allowed" '{"api":1,"ok":false,"error":"method"}' ;;
+esac
+session || reply "401 Unauthorized" '{"api":1,"ok":false,"error":"login_required"}'
+n=${CONTENT_LENGTH:-0}; case "$n" in ''|*[!0-9]*) n=0 ;; esac; [ "$n" -gt 200 ] && n=200
+body=$(dd bs=1 count="$n" 2>/dev/null)
+get() { printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=\([a-z]*\)\$/\1/p" | head -1; }
+action=$(get action); value=$(get value)
+case "$action" in
+stop|start|restart)
+	$P status | grep -q '"busy":true' && reply "409 Conflict" '{"api":1,"ok":false,"error":"busy"}'
+	$P "$action" api </dev/null >/dev/null 2>&1 &
+	reply "202 Accepted" "{\"api\":1,\"ok\":true,\"accepted\":\"$action\"}" ;;
+startup)
+	case "$value" in mining|standby) ;; *) reply "400 Bad Request" '{"api":1,"ok":false,"error":"value"}' ;; esac
+	$P startup "$value" >/dev/null || reply "500 Internal Server Error" '{"api":1,"ok":false,"error":"not_saved"}'
+	reply "200 OK" "{\"api\":1,\"ok\":true,\"startup\":\"$value\"}" ;;
+*) reply "400 Bad Request" '{"api":1,"ok":false,"error":"action"}' ;;
+esac
