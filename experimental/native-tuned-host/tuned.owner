@@ -1,0 +1,4 @@
+OWNER=tuned
+MINER_START="/usr/bin/g1-tuned-service launch"
+MINER_STOP="/usr/bin/g1-tuned-service release"
+MINER_PROC=g1-tuned

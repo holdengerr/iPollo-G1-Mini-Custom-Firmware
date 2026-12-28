@@ -1,0 +1,29 @@
+# Native ARM mining with the installed tuned G22
+
+This is the bounded R11B experiment. It replaces the Lua mining process while using the installed tuned G22 application and S29 power service. It does not install firmware, implement the G22 or replace electrical protection. Do not launch it as a standalone init service.
+
+## Build and verify
+
+From this directory under Linux with Arm GNU Toolchain 15.2.Rel1, hard-float Linux target, run the following with a fresh output directory.
+
+```sh
+CC=arm-none-linux-gnueabihf-gcc sh build.sh /tmp/native-build
+cat /tmp/native-build/SHA256SUMS
+```
+
+The four deployed digests are in R11B.sha256. The pool preparation helper reads existing settings on the device and is separate from the four deployed files. Its output contains private credentials and must never be published. The connection uses the installed plaintext Grin pool dialect, numeric IPv4 and one login. No failover or automatic retries.
+
+Use the following with a private copy of a session ledger and its .replies file side by side, owned by the caller with mode 0600 on Linux. This audit checks ledger structure, verifies the cycle again and matches accepted replies. It does not independently authenticate the pool.
+
+```sh
+qemu-arm /tmp/native-build/g1-tuned audit /absolute/path/to/tuned-SESSION
+python3 analyze.py /absolute/path/to/export-directory
+```
+
+The analysis additionally needs one summary JSON, fields, graphs, status.txt and power.csv. The optional events file records ordered host boundaries. The result field is not a graph rate until its encoding and window are validated.
+
+## Physical scope
+
+One 130 s R11B run recorded six dispatches, four independently verified results and four matching pool accepts across two headers. The host acknowledged after RAM admission. A sudden loss of Linux can lose that work before ledger publication. An ACK write does not prove MCU retirement. The event log is bounded and exported after UART closure. A missing trailer or dropped rows limits coverage. Hardware extraction, READY, internal queue occupancy and first transmission are not visible in this configuration.
+
+The runtime requires the reviewed temporary owner handoff, private RAM directories, full monitored cooling and an independent operator watching the first active transition. Initial handoff checks both clock holds, both restart timers, a sensor countdown reload and the installed application identifier. Another owner suppresses the original guard temperature path. The service therefore watches the RAM sensor, UART health, engine and fan readings. This is Linux-dependent supervision. No host-loss guarantee or unrestricted unattended deployment follows. All evidence in RAM must be exported before reboot.
