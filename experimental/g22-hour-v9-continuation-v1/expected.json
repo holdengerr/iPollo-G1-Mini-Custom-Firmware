@@ -1,0 +1,31 @@
+{
+  "app_code_end": "0x199f8",
+  "session_end": "0x4928",
+  "crc_quartet": ["ae424c0f", "2ec733c1", "5f3eb671", "fe5b9c7a"],
+  "baseline_inputs": {
+    "async_core.c": "c840bd09480364e3b05d4345bfd5086909eadfb698bce7adcdf9709b589a6934",
+    "async_core.h": "235792a0a55bdae6aa918b3d1798a63a5507a0e0291e707ad5634263023622d6",
+    "async_runtime.c": "7a1219b6dd895d301ad3392d779d5aafc9d35997ac288ff72924749cbd061c12",
+    "async_entry.S": "db64ddb8fa242696ac147cbe59841c2e8e46cc7e7acd0bf46e4d4583ece4bb2c",
+    "async.ld": "f95eac05e801f23f6e2b5c4c5ba0b71b684e5834c1aba8b718ecb998c1d973fe",
+    "package/a4-async-timer3-hour-v8-bounded240.bin": "1941ad3ff204b35d065d8fb2c1aba6135dd9185d5b675d60d8158a2c0327b972"
+  },
+  "workspace_inputs": {
+    "firmware/Mini-G22-Loader.bin": "edfd117fc98657d869a1ef9c44c7657d7677cbc1baa6ec41653179c835a55ab1",
+    "outputs/custom-pipeline-overnight/mcu/continuous_init_support.c": "8132c35800caef5f726de371627d9654522cfde693456629f4723f1ad17a7a14",
+    "outputs/parallel-engineering/asic-engine/d_runtime_v2_endpoint.S": "1a37f0c729dc020fa5d5e4e9f4ad0db84053fa1f5941f6934a1d51e24e4b316b",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/runtime.c": "ff0587eac6428496d380a7b78f91cc538c199b844a62294b6a97d66bec16584b",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/asic.c": "a8350f941c902edd6948be8b2566c8532e074ab70c1a15b68e109104d70cde1f",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/firmware.h": "b1f4b1f13174254783026b0275735b075e6d1c86505fa66918792ed83375be74",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/mcu_layout.h": "0fdbd7720829d436e6c2c8269ab19a88bc611b93277e6f406c4ac62a84bee00a",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/mcu_io.h": "d1dc5310d57de2a48a8c0d9d4ee958f2edf56370dcb7b44bfeb24480d86972f0",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/direct_regs.h": "a7acb587bf43b2c0570c7b766b093d803e2e55c7c99e313e98e04b2a9c299106"
+  },
+  "artifact_sha256": {
+    "a4-async-timer3-hour-v9-continue-after-ack-v1.bin": "ccf0b2f071a3bed4209873fe958fa1896a9c051c4dd133a9f4f2b854982818dd",
+    "a4-async-timer3-hour-v9-continue-after-ack-v1.elf": "ef8e42ebbb13871607edefd0cf49efd9c91712cd38c335c3a973074a8bec02b6",
+    "a4-async-timer3-hour-v9-continue-after-ack-v1.txt": "69c578ff5a3b0bf734a70a7b2657fd5851efc9dca3931dc75355de7d2dd88dbc",
+    "a4-async-timer3-hour-v9-continue-after-ack-v1.disasm.txt": "b68938342d199848f4d960e931a45a36bf30b69f90d0d9605400fda255111d87",
+    "FIRST_WORK_ASIC_UART_TRACE.txt": "33ef075b8ab7fb5c1eb7102ef8b626b10f1ff56bd6ac59dccd0afaeba1391389"
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "external_sha256": {
+    "firmware/Mini-G22-Loader.bin": "edfd117fc98657d869a1ef9c44c7657d7677cbc1baa6ec41653179c835a55ab1",
+    "firmware/Mini-G22-Loader.txt": "74cce19f8adcc907975ef97534db898034fdcd6d7e9ebf352a513338496a848f",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/async.ld": "f95eac05e801f23f6e2b5c4c5ba0b71b684e5834c1aba8b718ecb998c1d973fe",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/async_core.c": "c840bd09480364e3b05d4345bfd5086909eadfb698bce7adcdf9709b589a6934",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/async_core.h": "235792a0a55bdae6aa918b3d1798a63a5507a0e0291e707ad5634263023622d6",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/async_entry.S": "db64ddb8fa242696ac147cbe59841c2e8e46cc7e7acd0bf46e4d4583ece4bb2c",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/async_runtime.c": "7a1219b6dd895d301ad3392d779d5aafc9d35997ac288ff72924749cbd061c12",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/build.py": "37a8f431960a235381821423377c2fa2ab1f8ff6af69359d72d1e7b10ed8c4cf",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/package/a4-async-timer3-hour-v8-bounded240.bin": "1941ad3ff204b35d065d8fb2c1aba6135dd9185d5b675d60d8158a2c0327b972",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/package/a4-async-timer3-hour-v8-bounded240.disasm.txt": "2b6aad8b7b8d5da46dd32f43977c7402cd8595a95acb8ed388467a11fe6c9f4c",
+    "outputs/custom-pipeline-overnight/mcu/async_timer3_hour_v8/package/a4-async-timer3-hour-v8-bounded240.txt": "c0978a86f671e60f28247a7b3ec138fd2d90c8453bb941d2b98df6f3367253f6",
+    "outputs/custom-pipeline-overnight/mcu/continuous_init_support.c": "8132c35800caef5f726de371627d9654522cfde693456629f4723f1ad17a7a14",
+    "outputs/g1mini-independent-asic-execution/src/engine.c": "f066e94148973178f7d5a220df6002bc20152675b2b7023004ff3501f345f054",
+    "outputs/g1mini-independent-asic-execution/src/engine.h": "6beb2a30a55d54b734252b7feea5b821099dea6dc89be3e2fe3b8bb77d3ada3e",
+    "outputs/g1mini-independent-asic-execution/src/one_work.c": "e7f18e72b737af6f48a619785b738917764a643fdf72ca9945d2b9574ad24aad",
+    "outputs/g1mini-independent-asic-execution/src/one_work.h": "59b10e36b517e68959b4e988aacf42ec5416332858130393d8858ad330fc8ec5",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/asic.c": "a8350f941c902edd6948be8b2566c8532e074ab70c1a15b68e109104d70cde1f",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/direct_regs.h": "a7acb587bf43b2c0570c7b766b093d803e2e55c7c99e313e98e04b2a9c299106",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/firmware.h": "b1f4b1f13174254783026b0275735b075e6d1c86505fa66918792ed83375be74",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/mcu_io.h": "d1dc5310d57de2a48a8c0d9d4ee958f2edf56370dcb7b44bfeb24480d86972f0",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/mcu_layout.h": "0fdbd7720829d436e6c2c8269ab19a88bc611b93277e6f406c4ac62a84bee00a",
+    "outputs/g1mini-mcu-reconstruction-05-runtime/src/runtime.c": "ff0587eac6428496d380a7b78f91cc538c199b844a62294b6a97d66bec16584b",
+    "outputs/g1mini-stock-a4-handoff/build/stock-a4-handoff-v1.bin": "c4e2954ba4204ca2143a023713aa488d4758e19e6b4bcad1e196ddd6eeaf96b3",
+    "outputs/parallel-engineering/asic-engine/d_runtime_build.py": "a568471db885362ffc55cca4df0a4f788c7d20d0a42b303cc8cb79eebbfe34f1",
+    "outputs/parallel-engineering/asic-engine/d_runtime_v2_endpoint.S": "1a37f0c729dc020fa5d5e4e9f4ad0db84053fa1f5941f6934a1d51e24e4b316b",
+    "outputs/parallel-engineering/asic-engine/full_work_dispatch.c": "2f367b4bfa5bdbef60f9a41794df8c23afea662f6200c809318c7b991cd8614e",
+    "outputs/parallel-engineering/asic-engine/seam_layout_entry.S": "8aa595e585da62c5c54efd355503c2df72a62ebb119fe9a83a552d3d64551d14",
+    "outputs/parallel-engineering/asic-engine/seam_rx.c": "88bde8c4da5b36981295e4737c74a7cba14ef8fb05c76636990b9b8904dee3c6",
+    "outputs/parallel-engineering/asic-engine/test_exact_span_fetch.py": "b9780f50717352c56212878123bfb34ec458de906adc9af94ff0d29890204e13",
+    "outputs/parallel-engineering/asic-engine/test_full_work_layout.py": "1d23d14b0a33c8e3e03809d8d6e3bd5e0b1393582022f7b378a0ca1aa60aaa1d",
+    "outputs/parallel-engineering/asic-engine/test_rv32_owner_probe.py": "24bd0dfc1a9ff9661feefdecb68bd107078385fd689e357d3bd0bb66a185f7cd",
+    "outputs/parallel-engineering/asic-engine/test_seam_layout.py": "ce08404b0acf390507b18a7c1eb9a3c0bf2d9628c7ea86f8852b37848f1af2ed",
+    "outputs/parallel-engineering/asic-engine/test_seam_rx.py": "a794d319525393f34b00b95bdc1fafee81f225d0a9a885a6d0a6f51523bcdbac"
+  },
+  "model_sha256": {
+    "g22-hybrid-callbacks-v1/replay.py": "7cb853debe508f61224458ac7f81cd6ec22b433d945a0742e664678c56250155",
+    "g22-hybrid-callbacks-v1/lifecycle.py": "91f05411b302b873bd23470309a9c89786d3db379e682d82be84b150040cd797",
+    "g22-source-staged/first_staged/model/cpu.py": "b45870c8f784d45c4a1458da1d2c8021b8743e6aa2960adede774436aa06d19d",
+    "g22-source-staged/first_staged/model/image.py": "2d20eaddccce6f6821fd64aeaa06de05dc458927a189161f4852d9549c401bbe"
+  },
+  "output_sha256": {
+    "a4-async-hour-v8-result-retry-v1.bin": "305758ea7180404e88b66f1c4238f460cc7777d55cdb6a53264634e66ab9be7b",
+    "a4-async-hour-v8-result-retry-v1.disasm.txt": "5762b4d443b32e0ca6f26a4a7bee5e293ef24a1c968b1a1f1b284e1445d05665",
+    "a4-async-hour-v8-result-retry-v1.elf": "1234dd4e7ae6b8b6f630d54630748e1ec211ce2fa6b4f38398c68a4eae122d2d",
+    "a4-async-hour-v8-result-retry-v1.metadata.json": "11cff94676614c6635e3552c8fd38608737175e69107f3c215143ddfb18da79d",
+    "a4-async-hour-v8-result-retry-v1.txt": "ab0617a1dee7a9cf8715319a194716c058541639fa14737890078a8247d8dc25",
+    "runtime-source.diff": "0fe7c1c1a784c0ad5c286b4b413d5684f166daf13871c4c3b1e3757a56453425",
+    "stack-usage.json": "bc4fe9185c89cadaa3672d46624698b82a4756012081bfc6338588105a831181"
+  },
+  "crc_quartet": [
+    "2bbd4495",
+    "2ec733c1",
+    "5f3eb671",
+    "fe5b9c7a"
+  ],
+  "retry_source_sha256": "de597636bd2e8e5bd19f1c2af33caeccbd596c74d9d6f31a269ff45f29fd0084"
+}

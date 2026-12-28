@@ -1,0 +1,303 @@
+#!/bin/sh
+# OpenWrt supervisor. g1power remains the sole power and cooling authority.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+unset G1CTL G1CONF
+umask 077
+P=/usr/bin/g1power
+E=/usr/bin/g1-engine
+D=/var/run/g1-native
+CFG=/etc/g1power.conf
+TEMP=/tmp/g1-owner.conf
+TEMPLATE=/usr/share/g1-native/native.owner
+BOOT=/etc/g1-native.boot
+[ "$(id -u)" = 0 ] || exit 4
+[ -d "$D" ] || mkdir -m 700 "$D" 2>/dev/null || [ -d "$D" ] || exit 4
+[ ! -L "$D" ] && [ "$(stat -c %u:%a "$D")" = 0:700 ] || exit 4
+up() { cut -d. -f1 /proc/uptime; }
+event() (
+    exec 7>"$D/history.lock"
+    flock 7 || exit 1
+    { tail -31 "$D/history" 2>/dev/null
+      printf '{"uptime":%s,"event":"%s"}\n' "$(up)" "$1"
+    } >"$D/next" && mv "$D/next" "$D/history"
+)
+field() { jsonfilter -s "$1" -e "@.$2" 2>/dev/null; }
+number() { case "$1" in ''|*[!0-9]*) return 1;; esac; }
+fresh() {
+    whole=${2%%.*}
+    number "$whole" && [ "$whole" -le "$(($1 + 1))" ] && [ "$(($1 - whole))" -le "$3" ]
+}
+running() {
+    pid=$(cat "$D/pid" 2>/dev/null)
+    number "$pid" && [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe")" = "$E" ]
+}
+temporary() {
+    [ -f "$TEMP" ] && [ ! -L "$TEMP" ] &&
+    [ "$(stat -c %u:%a "$TEMP" 2>/dev/null)" = 0:600 ] &&
+    [ -f "$TEMPLATE" ] && [ ! -L "$TEMPLATE" ] &&
+    [ "$(stat -c %u:%a "$TEMPLATE" 2>/dev/null)" = 0:644 ] &&
+    cmp -s "$TEMP" "$TEMPLATE" && [ "$(field "$raw" owner)" = native ]
+}
+configured() {
+    if [ -e "$TEMP" ] || [ -L "$TEMP" ]; then
+        [ -x "$P" ] && [ -x "$E" ] && temporary
+        return
+    fi
+    [ -x "$P" ] && [ -x "$E" ] && [ ! -L "$CFG" ] &&
+    [ "$(stat -c %u "$CFG" 2>/dev/null)" = 0 ] &&
+    [ "$(grep '^MINER_START=' "$CFG")" = 'MINER_START="/usr/bin/g1-native launch"' ] &&
+    [ "$(grep '^MINER_STOP=' "$CFG")" = 'MINER_STOP="/usr/bin/g1-native release"' ] &&
+    [ "$(grep '^MINER_PROC=' "$CFG")" = 'MINER_PROC=g1-engine' ] &&
+    [ "$(grep '^STARTUP=' "$CFG")" = STARTUP=standby ] &&
+    [ -x /etc/init.d/custom-miner ] || return 1
+    /etc/init.d/custom-miner enabled >/dev/null 2>&1
+    [ "$?" = 1 ]
+}
+boot_mode() {
+    if temporary; then field "$raw" startup; return; fi
+    if [ "$(cat "$BOOT" 2>/dev/null)" = mining ]; then echo mining; else echo standby; fi
+}
+observe() {
+    raw=$("$P" status 2>/dev/null) || return 1
+    [ "$(field "$raw" api)" = 1 ] || return 1
+    state=$(field "$raw" state)
+    busy=$(field "$raw" busy)
+    case "$busy" in true|false) ;; *) return 1;; esac
+    case "$state" in MINING|STOPPING|COMPUTE_INHIBITED|RAILS_REDUCED|COOLING_DOWN|STANDBY|STARTING|FAULT|IDLE|RELEASED) ;; *) return 1;; esac
+}
+guard() { fresh "$(up)" "$(field "$raw" guard.uptime)" 15; }
+qualified() {
+    [ ! -e "$D/fault" ] && configured && guard && ! pidof g1m-miner-supervisor >/dev/null &&
+    "$E" check >/dev/null 2>&1
+}
+ready_state() {
+    [ "$state" = STANDBY ] && [ "$(field "$raw" detail.g22_in_reset)" = true ] &&
+    fresh "$(up)" "$(field "$raw" detail.uptime)" 15 &&
+    [ "$(field "$raw" detail.fan_fault)" = false ]
+}
+status() {
+    if ! observe; then
+        raw='{"api":1,"state":"UNKNOWN","busy":false,"detail":null,"guard":null,"regulator_bus":null}'
+        state=UNKNOWN; busy=false
+    fi
+    conf=false; live=false; ready=false; sample=null
+    configured && conf=true
+    if running; then
+        live=true
+        snap=$(cat "$D/engine.json" 2>/dev/null)
+        if [ "$(field "$snap" pid)" = "$pid" ] &&
+           fresh "$(up)" "$(field "$snap" uptime)" 5 && running; then sample=$snap; fi
+    fi
+    if [ "$conf" = false ]; then reason=handoff_unconfigured
+    elif [ "$busy" = true ]; then reason=transition
+    elif [ -e "$D/fault" ]; then reason=engine_fault
+    elif [ "$state" = UNKNOWN ] || [ "$state" = FAULT ]; then reason=power_unavailable
+    elif ! guard; then reason=guard_stale
+    elif [ "$live" = true ]; then
+        if [ "$sample" = null ]; then reason=sample_unavailable; else reason=service_active; fi
+    elif ! ready_state; then reason=standby_required
+    elif ! qualified; then reason=engine_unqualified
+    else ready=true; reason=ready; fi
+    # Keep g1power's own boot policy separate to prevent enabling the legacy service.
+    base=$(printf '%s' "$raw" | sed 's/"startup":/"power_startup":/; s/}[[:space:]]*$//')
+    transient=false; temporary && transient=true
+    printf '%s,"startup":"%s","native":{"temporary":%s,"uptime":%s,"configured":%s,"running":%s,"ready":%s,"reason":"%s","sample":%s},"history":[%s]}\n' \
+        "$base" "$(boot_mode)" "$transient" "$(up)" "$conf" "$live" "$ready" "$reason" "$sample" \
+        "$(awk 'NR>1{printf ","}{printf "%s",$0}' "$D/history" 2>/dev/null)"
+}
+uart_free() {
+    [ -c /dev/ttyS1 ] || return 1
+    for f in /proc/[0-9]*/fd/*; do
+        [ "$f" -ef /dev/ttyS1 ] && return 1
+    done
+    return 0
+}
+monitor() {
+    trap '' HUP PIPE
+    "$E" run </dev/null >/dev/null 2>&1 &
+    child=$!
+    echo "$child" >"$D/pid"
+    wait "$child"; result=$?
+    if [ "$(cat "$D/releasing" 2>/dev/null)" = "$child" ]; then
+        if [ "$result" = 0 ]; then
+            echo "$child" >"$D/released"; event released
+        else
+            echo release_fault >"$D/fault"; event release_fault
+        fi
+        return
+    fi
+    echo engine_exit >"$D/fault"
+    event engine_exit
+    # Unexpected exit during the 2 s g1power start check may race its lock.
+    i=0
+    while [ "$i" -lt 10 ] && [ "$(cat "$D/pid")" = "$child" ]; do
+        "$P" stop native-exit >/dev/null 2>&1 && { event fallback_requested; return; }
+        [ "$?" = 3 ] || break
+        sleep 1; i=$((i+1))
+    done
+    event fallback_fault
+}
+tach_identity() {
+    number "$tach_pid" && [ "$tach_pid" -gt 1 ] &&
+    [ "$(pidof custom-fantach)" = "$tach_pid" ] &&
+    [ "$(readlink "/proc/$tach_pid/exe")" = /usr/bin/custom-fantach ] &&
+    [ "$(sha256sum "/proc/$tach_pid/exe" | cut -d' ' -f1)" = 859930671fb670d624f329bd057acd7522dca40e62af5b7389a0982acf6edbbc ] &&
+    [ "$(awk '$2=="(custom-fantach)" && $3~/^[RSD]$/ && $4==1 {print $22}' "/proc/$tach_pid/stat")" = "$tach_birth" ]
+}
+launch_permitted() {
+    # Only a supervisor-issued transaction passing through g1power may launch.
+    number "$G1_NATIVE_OWNER" && [ "$G1_NATIVE_OWNER" = "$(cat "$D/owner" 2>/dev/null)" ] &&
+    kill -0 "$G1_NATIVE_OWNER" 2>/dev/null && observe && [ "$busy" = true ] &&
+    [ "$state" = STARTING ] && [ "$(field "$raw" detail.clocks_held)" = true ] &&
+    [ "$(field "$raw" detail.g22_in_reset)" = false ] &&
+    [ "$(field "$raw" detail.fan_permille)" = 1000 ] &&
+    [ "$(field "$raw" detail.fan_fault)" = false ] &&
+    [ "$(field "$raw" detail.core_target_mv)" = 1060 ] &&
+    fresh "$(up)" "$(field "$raw" detail.uptime)" 10 &&
+    qualified && ! pidof g1-engine >/dev/null && uart_free
+}
+launch() {
+    launch_permitted || return 4
+    rm -f "$D/releasing" "$D/released" "$D/engine.json" "$D/pid" || return 1
+    # Legacy stats have their own guard deadline. Preserve that evidence
+    # and refuse a mixed launch until the legacy owner retires its cache.
+    [ ! -e /tmp/custom-miner-stats.json ] || return 4
+    rm -f "$D/uart.new" "$D/uart-released" || return 1
+    # R24 observed a surviving reader. Never start a second one. The
+    # engine checks exact argv, process identity and scan continuity.
+    [ "$(sha256sum /usr/bin/custom-fantach | cut -d' ' -f1)" = 859930671fb670d624f329bd057acd7522dca40e62af5b7389a0982acf6edbbc ] || return 4
+    tach_pid=$(pidof custom-fantach)
+    if [ -z "$tach_pid" ]; then
+        ( /usr/bin/custom-fantach /tmp/custom-fan-rpm.txt </dev/null >/dev/null 2>&1 &
+          echo "$!" >"$D/tach.spawn" ) || return 4
+        tach_pid=$(cat "$D/tach.spawn")
+    fi
+    number "$tach_pid" || return 4
+    tach_birth=$(awk '{print $22}' "/proc/$tach_pid/stat")
+    number "$tach_birth" && [ "$tach_birth" -gt 0 ] || return 4
+    # Let the full-speed scans replace the last standby publication.
+    sleep 3
+    launch_permitted && tach_identity && [ ! -e /tmp/custom-miner-stats.json ] || return 4
+    unset G1_NATIVE_OWNER
+    printf '%s %s\n' "$tach_pid" "$tach_birth" >"$D/tach.new" &&
+        mv "$D/tach.new" "$D/tach.pid" || return 4
+    monitor </dev/null >/dev/null 2>&1 &
+    event launch
+}
+release() {
+    # Also called directly through the installed guard during emergency stops.
+    running || { ! pidof g1-engine >/dev/null; return; }
+    target=$pid
+    echo "$target" >"$D/releasing" || return 1
+    running && [ "$pid" = "$target" ] && kill -TERM "$target" || return 1
+    i=0
+    while [ "$(cat "$D/released" 2>/dev/null)" != "$target" ]; do
+        [ ! -e "$D/fault" ] || return 1
+        if [ "$(cat "$D/uart-released" 2>/dev/null)" = "$target" ] &&
+           running && [ "$pid" = "$target" ] && uart_free; then
+            event uart_released
+            return 0
+        fi
+        [ "$i" -lt 12 ] || { echo release_timeout >"$D/fault"; event release_timeout; return 1; }
+        sleep 1; i=$((i+1))
+    done
+}
+native_start() {
+    observe && [ "$busy" = false ] && ready_state && qualified &&
+        [ ! -e /tmp/custom-miner-stats.json ] && ! pidof g1-engine >/dev/null && uart_free || return 4
+    G1_NATIVE_OWNER=$$ "$P" start native 8>&- </dev/null >/dev/null 2>&1
+}
+native_stop() {
+    old=$(cat "$D/pid" 2>/dev/null)
+    begin=$(up)
+    G1_NATIVE_OWNER=$$ "$P" stop native 8>&- </dev/null >/dev/null 2>&1 || return $?
+    while [ "$(up)" -lt "$((begin + 180))" ]; do
+        [ ! -e "$D/fault" ] && observe && [ "$state" != FAULT ] || return 1
+        if [ "$busy" = false ] && ready_state && ! pidof g1-engine >/dev/null &&
+           uart_free && { [ -z "$old" ] || [ "$(cat "$D/released" 2>/dev/null)" = "$old" ]; }; then
+            event standby_confirmed
+            return 0
+        fi
+        sleep 1
+    done
+    echo standby_timeout >"$D/fault"
+    return 1
+}
+transaction() {
+    # A stop during the cooling leg cancels any pending restart.
+    if [ "$1" = restart ]; then
+        stop_generation=$(cat "$D/cancel_restart" 2>/dev/null)
+    elif [ "$1" = stop ]; then
+        printf '%s %s\n' "$$" "$(up)" >"$D/cancel_restart.$$" &&
+            mv "$D/cancel_restart.$$" "$D/cancel_restart" || return 1
+    fi
+    exec 8>"$D/transaction"
+    flock -n 8 || return 3
+    if [ "$1" = stop ] || [ "$1:$2" = startup:standby ]; then
+        : >"$D/cancel_boot"
+    fi
+    if [ "$boot_request" = yes ]; then
+        [ ! -e "$D/cancel_boot" ] && [ "$(boot_mode)" = mining ] || return 4
+    fi
+    observe && configured || return 4
+    [ "$busy" = false ] || return 3
+    case "$1" in
+      startup)
+        temporary && return 4
+        case "$2" in mining) qualified || return 4;; standby) ;; *) return 2;; esac
+        if [ "$(boot_mode)" != "$2" ]; then
+            echo "$2" >"$BOOT.new" && mv "$BOOT.new" "$BOOT" || return 1
+            event "boot_$2"
+        fi
+        return 0;;
+      start) ready_state && qualified || return 4;;
+      restart) [ "$state" = MINING ] && running && qualified || return 4;;
+      stop) [ "$state" = STANDBY ] && return 0;;
+      *) return 2;;
+    esac
+    echo $$ >"$D/owner" || return 1
+    event "request_$1"
+    # The installed fast restart treats a living process as already mining.
+    # A native worker may still be settling after it releases the UART.
+    op=$1
+    if [ "$op" = restart ]; then
+        native_stop && [ "$stop_generation" = "$(cat "$D/cancel_restart" 2>/dev/null)" ] && native_start
+    elif [ "$op" = stop ]; then
+        native_stop
+    else
+        native_start
+    fi
+    rc=$?
+    rm -f "$D/owner"
+    [ "$rc" = 3 ] && return 3
+    if [ -e "$D/fault" ]; then event "fault_$1"; return 1; fi
+    if [ "$rc" = 0 ] && observe; then
+        case "$1:$state" in
+          stop:COOLING_DOWN|stop:STANDBY) event "$state"; return 0;;
+          start:MINING|restart:MINING) running && { event service_started; return 0; };;
+        esac
+    fi
+    event "fault_$1"
+    return 1
+}
+boot_request=no
+case "$1:$#" in
+    status:1) status;;
+    launch:1) launch;;
+    release:1) release;;
+    start:1|stop:1|restart:1|startup:2) transaction "$@";;
+    boot:1)
+        [ "$(boot_mode)" = mining ] || exit 0
+        boot_request=yes
+        i=0
+        while [ "$i" -lt 180 ]; do
+            [ ! -e "$D/cancel_boot" ] || exit 0
+            if observe && [ "$busy" = false ] && ready_state && guard; then
+                transaction start; exit $?
+            fi
+            sleep 2; i=$((i+2))
+        done
+        event boot_timeout; exit 1;;
+    *) exit 2;;
+esac

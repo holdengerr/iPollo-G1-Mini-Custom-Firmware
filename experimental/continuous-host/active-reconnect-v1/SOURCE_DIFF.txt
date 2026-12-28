@@ -1,0 +1,28 @@
+--- new-height-prompt-v1/custom_mcu_host_continuous_reconnect_v1.lua
++++ active-reconnect-v1/custom_mcu_host_active_reconnect_v1.lua
+@@ -871,8 +871,14 @@
+     if initial_arm and st.logged_in and latest and not awaiting_cmd01 and not awaiting_arm and
+        #tracked<max_work then
+       local prior=tracked[#tracked]
+       local distinct_ok=not require_distinct or not prior or latest.prepow~=prior.job.prepow
++      -- A clean pool reconnect can repeat the complete job while an old-session
++      -- work is still running. Its proofs are ineligible in the new pool epoch;
++      -- replace it with a new seed after the new session is logged in.
++      local active_reconnected_same_job=current and
++          current.pool_generation<pool_generation and
++          current.job_key==job_key(latest) and next(pending)==nil and #rx==0
+       if not current then
+         local same_job=prior and prior.pool_generation==pool_generation and
+                        prior.job_key==job_key(latest)
+         local reconnected_same_job=prior and prior.pool_generation<pool_generation and
+@@ -881,8 +887,10 @@
+         if distinct_ok or same_job or reconnected_same_job then
+           dispatch(latest,reconnected_same_job and "same_job_seed_after_reconnect" or
+                           (same_job and "same_job_seed_after_result" or "initial_or_post_result"))
+         end
++      elseif active_reconnected_same_job then
++        dispatch(latest,"same_job_seed_after_active_reconnect")
+       elseif distinct_ok then
+         if current.job_key~=job_key(latest) then
+           local normal_ready=now-current.sent_ns>=min_dwell_ns
+           local prompt_height=current.pool_generation==pool_generation and

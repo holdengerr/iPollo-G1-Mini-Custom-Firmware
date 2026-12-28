@@ -1,0 +1,9 @@
+# G22 receive-parser recovery v2
+
+**Source-only experimental successor. Physical qualification HOLD.** This package copies the reviewed PR21 source-owned MCU package and changes only `async_runtime.c`, plus adds a hosted receive replay and source test. The exact runtime delta is in `SOURCE_DIFF.txt`. Build products are ignored. The exact host image-SHA successor is in `../continuous-host/parser-v2-image-pair-v1/`.
+
+The receive parser can retain a candidate new CMD00 prefix inside damaged work and recover from overlapping `ff 55` headers. It clears a partial frame when the core phase changes, so a pending CMD05 ACK is parsed independently of a prior damaged work suffix. The ordinary no-prefix path avoids the extra 256-byte CRC. This fixes a modeled PR21 parser failure, including the RUNNING-to-ACK_PENDING ACK regression found in the v1 candidate. It is not evidence that this caused the saved generation-34 hardware event.
+
+Run `python -B test.py` here. It builds twice from tracked repository bootstrap/loader sources, checks all 18 generated artifacts and image/CRC bounds, and compares exact parent and v2 receive streams at `-O0` and `-O2`. The reviewed application SHA-256 is `b8ba7b2aadcd0acca46625489dd10f2c3afb6cb7cef68cebda31730786c206ff`; loader SHA-256 is `cc592d594061067830872078cd8e3854a04c113af011fb104b6b01ec7bd6a866`. Application code ends at `0x141dc`; session RAM ends at `0x466c`; CRC quartet is `b1d2dc0b/8498c803/2c00f8e9/f51438fe`.
+
+The hosted replay checks normal register-order fingerprint, malformed/truncated work, embedded and overlapping headers, two candidate headers, phase transitions and ACK. It cannot establish physical UART FIFO headroom. At 4 Mbaud, 260 serial bytes occupy about 650 microseconds nominally (2.5 microseconds per byte); 64 bytes occupy about 160 microseconds. FIFO depth, drain turns and MCU core timing remain unmeasured. No miner contact, deployment, or production source replacement is part of this package.

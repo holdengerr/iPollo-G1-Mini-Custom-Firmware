@@ -1,0 +1,77 @@
+# name | needs | directory | shell command. $T is a private temporary directory.
+# --- installed Lua miner, loader, telemetry, dashboard
+stats-encode | lua | . | $LUA scripts/test-stats-encode.lua
+adjacent-observation | lua | . | $LUA tests/adjacent-observation.lua
+uart-cloexec | lua linux | . | python3 -B tests/uart-cloexec.py $LUA
+fan-samples | cc linux | . | python3 -B tests/fan-samples.py
+gpio-hints | cc | scripts | cc -O2 -Wl,--wrap=open,--wrap=read,--wrap=close test-gpio-hints.c -o $T/t && $T/t
+railmon-json | cc | . | python3 -B scripts/test_railmon_json.py
+rail-display | node | . | $NODE scripts/test_rail_display.js
+# --- power, standby and guard
+standby-control-core | linux | . | sh src/standby/test_g1power.sh core
+standby-control-handoff | linux | . | sh src/standby/test_g1power.sh handoff
+standby-control-api | linux | . | sh src/standby/test_g1power.sh api
+standby-regulator-bus | cc | src/standby | cc -std=c11 -Wall -Wextra -g -fsanitize=address,undefined pmbus.c test_pmbus.c -o $T/t && $T/t
+standby-rail | cc | src/standby | cc -std=gnu11 -Wall -Wextra test_rail.c -o $T/t && $T/t
+# --- tuning engine and measurement tools
+tuner | - | tools/autotune | python3 -B test_tuner.py
+tuner-import | - | tools/autotune | python3 -B test_import.py
+tuner-replay | - | tools/autotune | python3 -B replay.py
+measurement-hour | - | tools/measurement | python3 -B test_hour_v3_audit.py
+measurement-power | - | tools/measurement | python3 -B test_power_scenarios.py
+measurement-run-score | - | tools/measurement | python3 -B test_score_custom_run_v1.py
+measurement-submissions | - | tools/measurement | python3 -B test_score_submissions.py
+measurement-archives | - | tools/measurement/archive-yield-v1 | python3 -B test_score_archives.py
+measurement-standalone | - | tools/measurement/continuation_audit_v2 | python3 -B test_standalone_copy.py
+recovery-manifest | linux | tools/recovery/hour_original_manifest_v2 | python3 -B test_manifest_gate.py
+# --- host protocol and scheduling experiments
+host-scheduler | cc | experimental/host-scheduler | python3 -B check.py
+tagged-proof-link | cc | experimental/tagged-proof-link | python3 -B check.py
+compact-lifecycle | cc | experimental/compact-lifecycle | python3 -B check.py
+lifecycle-recorder | cc | experimental/g22-lifecycle | cc -std=c11 -O2 -Wall -Wextra test_flight.c -o $T/t && $T/t
+queue-window | - | experimental/queue-window-v1 | python3 -B test_window.py
+bank-wait | cc | experimental/bank-wait-v1 | cc -std=c11 -Wall -Wextra -fsanitize=undefined check.c -o $T/t && $T/t
+sd-layout | cc | experimental/sd-boot | cc -std=gnu11 -Wall -Wextra -Werror sd_layout_test.c -o $T/t && $T/t
+tach-rate | cc research | experimental/tach-rate | cc -std=gnu11 -Wall -Werror -O2 tach_rate_check.c -o $T/t && $T/t < "$G1_RESEARCH_REPO/docs/hardware/sd-cooling/rows.txt"
+diagnostic-collector | linux arm qemu | experimental/diagnostic-collector | python3 -B debug_roll_check.py
+epoch-supervisor | - | experimental/epoch-supervisor-offline-v1 | python3 -B test_supervisor.py && python3 -B test_pool_certificate.py
+batch-verifier | cc | experimental/continuous-host/batch-verifier-v2 | python3 -B test_native.py && python3 -B test_source.py
+segmented-ledger | cc linux | experimental/continuous-host/indexed-segmented-ledger-offline-v1 | python3 -B test_segmented.py
+journal-prompt | cc linux | experimental/continuous-host/journal-prompt-observe-v1 | python3 -B test_observation.py
+stale-reply | cc linux | experimental/continuous-host/known-stale-reply-v1 | python3 -B test_observation.py && python3 -B test_stale_ledger.py
+stale-reply-parser | lua | experimental/continuous-host/known-stale-reply-v1 | $LUA test_reply_parser.lua custom_mcu_host_continuous_reconnect_v1.lua
+reply-envelope-parser | lua | experimental/continuous-host/reply-envelope-v3 | $LUA test_reply_parser.lua custom_mcu_host_continuous_reconnect_v1.lua
+success-receipt-parser | lua | experimental/continuous-host/success-reply-receipt-v1 | $LUA test_reply_parser.lua custom_mcu_host_continuous_reconnect_v1.lua && $LUA test_safe_raw.lua custom_mcu_host_continuous_reconnect_v1.lua
+sense-command | cc | experimental/continuous-host/sense-command-v2 | cc -std=gnu11 -Wall -Wextra check.c -o $T/t && $T/t
+schedule-trace | cc | experimental/continuous-host/schedule-trace-v1 | cc -std=gnu11 -Wall -Wextra check.c -o $T/t && $T/t && python3 -B check_continuity.py && python3 -B check_replacement.py
+run-budget | cc | experimental/continuous-host/run-budget-v1 | cc -std=c11 -Wall -Wextra check.c -o $T/t && $T/t
+stop-budget | cc | experimental/continuous-host/stop-budget-v1 | cc -std=c11 -Wall -Wextra check.c -o $T/t && $T/t
+tagged-observations | cc | experimental/continuous-host/tagged-observations-v1 | cc -std=c11 -Wall -Wextra -Werror check.c -o $T/t && $T/t | python3 -B check.py && python3 -B check_join.py
+serial-accounting | - | experimental/continuous-host/serial-accounting-v1 | python3 -B check.py && python3 -B check_turns.py
+launch-depth | - | experimental/continuous-host/launch-depth-v1 | python3 -B check.py
+launch-turns | - | experimental/continuous-host/launch-turns-v1 | python3 -B check.py
+nonce-shift | - | experimental/continuous-host/nonce-shift-v1 | python3 -B check.py
+rescue-edge | - | experimental/continuous-host/rescue-edge-v1 | python3 -B check.py
+watchdog-history | - | experimental/continuous-host/watchdog-history-v1 | python3 -B watchdog_check.py && python3 -B window_check.py
+yield-decomposition | - | experimental/continuous-host/yield-decomposition-v1 | python3 -B test_analyze.py
+stock-mimic | - | experimental/continuous-host | python3 -B test_stock_mimic_policy.py
+host-source-diffs | linux | experimental/continuous-host | for d in active-reconnect-v1 new-height-prompt-v1; do (cd $d && python3 -B test_source_diff.py) || exit 1; done
+host-source-contracts | linux | experimental/continuous-host | for d in longrun-ack-pair-v1 parser-v2-image-pair-v1 stale-reply-aggregate-cap-v1; do (cd $d && python3 -B test_source_contract.py) || exit 1; done
+host-source-pins | linux | experimental/continuous-host | for d in generation260-v1 hour-rail-pool-integrity-v1; do (cd $d && python3 -B test_source.py) || exit 1; done
+# --- MCU loader and custom G22 source
+startup-loader-custody | cc linux | experimental/loader-fd-custody-v1 | python3 -B test_loader_fd.py
+loader-four-files | cc linux arm qemu | experimental/loader-four-snapshot-offline-v1 | python3 -B test_four.py
+file-cap | cc linux | experimental/limit-file-cap-offline-v1 | python3 -B test_cap.py
+g22-ready-recheck | cc | experimental/g22-hour-v8-ready-recheck-v3 | python3 -B test.py
+g22-replacement | cc | experimental/g22-hour-v8-proof-preserving-replacement-v2 | python3 -B test.py
+g22-hybrid-callbacks | - | experimental/g22-hybrid-callbacks-v1 | python3 -B replay.py
+g22-staged-replay | - | experimental/g22-source-staged/source_async | python3 -B replay.py
+g22-longrun-ack | cc riscv | experimental/g22-longrun-ack-marker-v1 | python3 -B test.py
+g22-parser-recovery | cc riscv | experimental/g22-parser-recovery-v2 | python3 -B test.py
+g22-rail-observation | cc riscv | experimental/g22-source-rail-observation-v1 | python3 -B test.py
+# --- fan behaviour when a sensor or the control loop stops
+fan-loss | lua | . | $LUA scripts/test-fan-loss.lua
+pool-fifo | lua linux | . | $LUA scripts/test-pool-fifo.lua
+result-history | lua | . | $LUA scripts/test-result-history.lua
+pwm-helper | cc | . | cc -O2 -Wall -Wextra -Werror scripts/test-pwmctl.c -o $T/t && $T/t
+cooling-status | node | . | $NODE scripts/test-cooling-status.cjs

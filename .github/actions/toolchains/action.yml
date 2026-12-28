@@ -1,0 +1,40 @@
+name: Cross compilers
+description: Download, verify and cache the exact compilers the builds need
+inputs:
+  arm: {description: Arm GNU 15.2.Rel1, default: 'false'}
+  riscv: {description: Espressif riscv32 GCC 14.2, default: 'false'}
+  musl: {description: OpenWrt 25.12.0 SDK compiler, default: 'false'}
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      if: inputs.arm == 'true'
+      with: {path: ~/tc/arm, key: arm-3c65d820}
+    - uses: actions/cache@v6
+      if: inputs.riscv == 'true'
+      with: {path: ~/tc/riscv, key: riscv-1d3a1b6a}
+    - uses: actions/cache@v6
+      if: inputs.musl == 'true'
+      with: {path: ~/tc/musl, key: musl-ed032cd4}
+    - shell: bash
+      env: {ARM: '${{ inputs.arm }}', RISCV: '${{ inputs.riscv }}', MUSL: '${{ inputs.musl }}'}
+      run: |
+        set -euo pipefail
+        get() { # folder sha256 url
+          [ -d ~/tc/$1/ok ] && return
+          mkdir -p ~/tc/$1; f=$RUNNER_TEMP/$1.tar
+          curl -fsSL --retry 3 -o "$f" "$3"; echo "$2  $f" | sha256sum -c -
+          tar -xf "$f" -C ~/tc/$1 --strip-components=1; rm "$f"; mkdir ~/tc/$1/ok
+        }
+        if [ "$ARM" = true ]; then
+          get arm 3c65d820a6b8f677f8f6fbfc749fe00a4f16dde12341436c9df5b7092a47c0fb https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-linux-gnueabihf.tar.xz
+          echo "ARM_CC=$HOME/tc/arm/bin/arm-none-linux-gnueabihf-gcc" >> "$GITHUB_ENV"
+        fi
+        if [ "$RISCV" = true ]; then
+          get riscv 1d3a1b6a064686d9b77c4db7731f82e26c072e312e27969c45fe96410ecb2671 https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20251107/riscv32-esp-elf-14.2.0_20251107-x86_64-linux-gnu.tar.xz
+          echo "G1_RISCV_TOOL_BIN=$HOME/tc/riscv/bin" >> "$GITHUB_ENV"
+        fi
+        if [ "$MUSL" = true ]; then
+          get musl ed032cd4967e4d9f16309478d98ac833ed25140bd74e90e27721bdb58dbcad27 https://downloads.openwrt.org/releases/25.12.0/targets/sunxi/cortexa7/openwrt-sdk-25.12.0-sunxi-cortexa7_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst
+          echo "MUSL_CC=$(ls ~/tc/musl/staging_dir/toolchain-*/bin/arm-openwrt-linux-muslgnueabi-gcc)" >> "$GITHUB_ENV"
+        fi

@@ -1,0 +1,45 @@
+--- outputs\custom-pipeline-overnight\tuning\prior-cmd04-continue-v1\custom_mcu_host_prior_cmd04_continue_v1.lua
++++ outputs\parallel-engineering\host-continuous-v2\custom_mcu_host_integrated_v2.lua
+@@ -480,9 +480,7 @@
+               file(result_path,frame); append(run_dir.."/cmd04.frames",frame)
+               local result_hash=sha(result_path)
+               local verified=false; local duplicate=false; local prior_generation=0
+-              if prior and prior.generation+1==pending_generation and prior.sensor_first and
+-                 frame:sub(181,182)==prior.sensor_first:sub(5,6) and
+-                 frame:sub(183,184)==string.char(0,0) then
++              if prior and prior.generation+1==pending_generation then
+                 local matched=0; local sole_match=nil; local begin=mono()
+                 for _,candidate in ipairs(tracked) do
+                   if validate_result(frame,candidate) then
+@@ -492,6 +490,11 @@
+                          "prior CMD04 uniqueness validation wall bound exceeded; no ACK")
+                 end
+                 verified=matched==1 and sole_match==prior
++                if verified then
++                  verified=prior.sensor_first and
++                           frame:sub(181,182)==prior.sensor_first:sub(5,6) and
++                           frame:sub(183,184)==string.char(0,0)
++                end
+                 if verified then
+                   prior_generation=prior.generation
+                   local signature_path=run_dir.."/verify-identity.bin"
+@@ -529,8 +532,6 @@
+             emit({event="cmd05_enqueued",monotonic_ns=ack_ns,current_generation=current and current.generation or 0,
+                   raw_frame_hex=hex(ACK)})
+             assert(current and not awaiting_cmd01,"CMD04 arrived without accepted current work; ACK queued, proof quarantined")
+-            assert(current.sensor_first and frame:sub(181,182)==current.sensor_first:sub(5,6) and
+-                   frame:sub(183,184)==string.char(0,0),"CMD04 telemetry disagrees with accepted work CMD03")
+             local result_path=run_dir.."/verify-result.bin"; file(result_path,frame)
+             append(run_dir.."/cmd04.frames",frame)
+             local result_hash=sha(result_path)
+@@ -566,6 +567,10 @@
+             local chosen=#match==1 and match[1] or nil
+             local reason=nil
+             if not chosen then reason=#match==0 and "no_exact_match" or "ambiguous_generation"
++            elseif not chosen.sensor_first or
++                   frame:sub(181,182)~=chosen.sensor_first:sub(5,6) or
++                   frame:sub(183,184)~=string.char(0,0) then
++              reason="matched_work_telemetry_mismatch"
+             elseif pool_activity then reason="pool_activity_during_validation"
+             elseif chosen.pool_generation~=pool_generation then reason="pool_generation_changed"
+             elseif not latest or chosen.job.height~=latest.height then reason="stale_height"

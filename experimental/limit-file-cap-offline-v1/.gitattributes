@@ -1,0 +1,6 @@
+*.c -text
+*.py text eol=lf
+*.md text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+SHA256SUMS text eol=lf

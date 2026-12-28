@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1118"><title>G1 Mini · Mining</title>
+<link rel="stylesheet" href="/g1-native/font.css"><link rel="stylesheet" href="/g1-native/dashboard.css">
+<script src="/g1-native/dashboard.js" defer></script></head>
+<body>
+<a class="skip" href="#overview">Skip to mining</a>
+<header><strong translate="no">G1 Mini</strong><span id="preview" hidden>Demo · Simulated data and controls</span><span id="updated" role="status">Connecting…</span><a id="admin" href="/admin.html">Admin</a></header>
+<div class="layout">
+<nav aria-label="Dashboard"><a href="#overview">Overview</a><a href="#hardware">Hardware</a><a href="#cooling">Cooling</a><a href="#settings">Pools</a><a href="#schedule">Automation</a><a href="#history">Event log</a><a href="#system">System</a></nav>
+<main>
+<section id="overview">
+<div class="toolbar"><h1 class="ts-title" id="state">Reading state…</h1>
+<div class="buttons"><button disabled data-op="start" class="ts-button">Start Mining</button><button disabled data-op="stop">Stop Mining</button><button disabled data-op="restart">Restart Mining</button></div></div>
+<p id="hint"></p><p id="feedback" role="status"></p>
+<div class="panel">
+<div class="rates">
+<div>Accepted difficulty / min<strong id="work">—</strong></div>
+<div>Verified proofs / min<strong id="rate">—</strong></div>
+<div>Wall power <small>W</small><strong id="watts">—</strong></div>
+<div>Difficulty / kWh<strong id="eff">—</strong></div>
+</div>
+<div class="chartbar"><div class="buttons"><button class="mode" data-view="0" aria-pressed="true">Performance</button><button class="mode" data-view="1" aria-pressed="false">Efficiency</button></div>
+<select id="period" aria-label="Graph period"><option value="15">15 minutes</option><option value="60" selected>1 hour</option></select></div>
+<div class="plot"><svg id="chart" viewBox="0 0 800 160" preserveAspectRatio="none" role="img" aria-label="Performance history"></svg>
+<div class="ticks"><span id="high"></span><span id="middle"></span><span id="low"></span></div></div>
+<div id="tickline"></div>
+<div class="caption"><span id="series"></span><span id="point"></span></div>
+<input type="range" id="scrub" min="0" max="59" value="59" aria-label="Inspect history">
+</div>
+<article><h2>Latest tuned G22 observation window</h2>
+<p>Graph rate is inferred from counter changes during covered intervals. Counter decreases do not establish recovery. Proof totals require a matching completed session.</p>
+<dl id="tuned-window"></dl></article>
+<div class="pair"><article><h2>Mining session</h2><dl id="mining"></dl></article>
+<article><h2>Cooling</h2><dl id="fans"></dl></article></div>
+</section>
+<section id="hardware"><h2>Hardware</h2>
+<p>Sensor values are uncalibrated codes. A target voltage is a setting, separate from the rail measurement.</p>
+<dl id="telemetry"></dl>
+<h3>Operating profile</h3>
+<form id="profile" data-demo><label>Clock and voltage<select name="profile"><option>Development · DDR 2100 MHz / 1060 mV core</option></select></label><button disabled>Apply Profile</button><output></output></form>
+<p>Configured DDR voltage target 1480 mV. Independent DDR voltage measurement unavailable. Only the established profile is listed.</p>
+</section>
+<section id="cooling"><h2>Fan control</h2>
+<p>Automatic cooling adjusts all four channels. The onboard fans keep spinning below 25% duty.</p>
+<form id="cool" data-demo><label class="check"><input type="checkbox" name="auto" checked>Automatic cooling</label>
+<div class="fan-grid" id="channels"></div><button disabled>Apply Cooling</button><output></output></form>
+</section>
+<section id="settings"><h2>Pool configuration</h2>
+<p id="pool-note">Stage one private proposal for review. The active pool stays unchanged.</p>
+<form id="pool" method="post" autocomplete="off">
+<label>Numeric pool address<input required name="url" type="url" autocomplete="off" spellcheck="false" placeholder="stratum+tcp://192.0.2.1:1234…"></label>
+<label>Worker<input required maxlength="256" name="user" autocomplete="off" spellcheck="false"></label>
+<label>Password<input type="password" maxlength="128" name="password" autocomplete="new-password"></label>
+<button disabled>Stage Pool Settings</button><output></output></form>
+<h3>Failover</h3>
+<form data-demo id="backup"><label>Backup endpoint<input name="backup" required maxlength="100" autocomplete="off" placeholder="192.0.2.9:3416…" spellcheck="false"></label><label class="check"><input type="checkbox" name="secondary">Use backup</label><button disabled>Save Failover</button><output></output></form>
+</section>
+<section id="schedule"><h2>Automation</h2>
+<form id="boot"><label>After power returns<select required name="value"><option disabled selected value="">Choose behaviour…</option><option value="standby">Standby</option><option value="mining">Mining</option></select></label>
+<button disabled>Save Boot Policy</button><output></output></form>
+<h3>Daily mining window</h3>
+<form id="window" data-demo><label class="check"><input type="checkbox" name="enabled">Enable schedule</label><label>Start<input type="time" name="begin" required value="22:00"></label><label>Stop<input type="time" name="end" required value="07:00"></label><button disabled>Save Schedule</button><output></output></form>
+<p id="next">Daily scheduling requires a device-local scheduler and valid clock.</p>
+</section>
+<section id="history"><h2>Event log</h2><p>Supervisor events by Linux uptime, newest first.</p><ol id="events"></ol>
+<h3>Diagnostics &amp; recovery</h3><dl id="diagnostics"></dl></section>
+<section id="system"><h2>System</h2><h3>Local API</h3>
+<p>Read current status and metrics within the authenticated session. Monitoring is optional.</p>
+<div class="buttons"><a href="/cgi-bin/g1-native?status" id="api">Status JSON</a><a href="/cgi-bin/g1-native?metrics" id="metrics">Prometheus metrics</a></div>
+<pre hidden id="response"></pre>
+<h3>Firmware management</h3><p id="version"></p>
+<form id="update" data-demo><label>Available review<select name="release"><option>Preview R5 · Simulation only</option></select></label><button disabled>Preview Update</button><output></output></form>
+</section>
+</main></div>
+</body></html>

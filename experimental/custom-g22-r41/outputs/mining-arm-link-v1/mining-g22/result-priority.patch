@@ -1,0 +1,35 @@
+--- a/async_runtime.c
++++ b/async_runtime.c
+@@ -409,5 +409,5 @@
+             s->watchdog_equal_samples = 0;
+             if (s->thermal_hold) return false;
+-            if (read32(READY) & 1u) return true; /* extract on next pass */
++            if (read32(READY) & 1u) { *ready = true; return true; }
+             /* A reset that never restores movement is a hard fault.
+              * Leaky bucket allows three closely spaced recoveries,
+@@ -417,9 +417,13 @@
+                 return false;
+             }
++            struct run_window window=run_begin(s);
++            if (!run_fresh(s,&window)) return false;
++            /* Recheck after clock validation, immediately before gating.
++             * Leave a late result to this turn's normal capture path. */
++            if (read32(READY) & 1u) { *ready = true; return true; }
++            if (!protected_reset(s,&window)) return false;
+             s->progress_flags |= 4u;
+             s->rescue_debt_ms += WD_COST_MS;
+             observe(s, E_DETECT, s->engine.link.job, now);
+-            struct run_window window=run_begin(s);
+-            if (!protected_reset(s,&window)) return false;
+             for (unsigned i = 0; i < 20u; ++i) write32(READY, 0u);
+             write32(META_2C, read32(META_2C) + UINT32_C(0x10000));
+--- a/protect.inc
++++ b/protect.inc
+@@ -61,6 +61,5 @@
+ static bool protected_reset(struct runtime_state *s,const struct run_window *w)
+ {
+-    if (!run_fresh(s,w)) return false;
+-
++    /* Sole caller checked freshness and READY directly before entry. */
+     write32(G1_REG_ASIC_CLOCK_PRIMARY_GATE, 0x10000);
+     write32(G1_REG_ASIC_CLOCK_SECONDARY_GATE, 0x10000);

@@ -1,0 +1,28 @@
+1. Real neighbouring blocks, no change. One-sided test, target 5%. Every starting minute is used, because one fixed split is luck
+    5 min, fixed error      : 5.4%, 95% range 3.9% to 6.5%
+    5 min, reset-count error: 5.5%, 95% range 4.0% to 6.6%
+   10 min, fixed error      : 5.4%, 95% range 3.2% to 9.4%
+   10 min, reset-count error: 5.3%, 95% range 3.1% to 9.5%
+   15 min, fixed error      : 3.9%, 95% range 2.7% to 26.2%
+   15 min, reset-count error: 3.9%, 95% range 2.6% to 28.6%
+   a true 5% seen through 63 separate pairs, as in replay.py, ranges from 1.6% to 8.7%
+2. No real change, simulated tests from real minutes (30 minutes per block)
+   one check at the end:             5.2%
+   checked after each of 4 groups:  12.4%
+   same, with planned looks:         5.2%
+   best of 4 candidates, uncorrected: 14.9%  corrected:  4.7%
+3. Speed drifting up 1% an hour, no real change, four 30-minute blocks with 10 minutes between
+   AABB: 90.2%
+   ABAB: 44.0%
+   ABBA:  5.6%
+4. Choosing the best of 5 equal settings from 30-minute history, then
+   judging it on the same history: 17.8% false, apparent gain +0.5%   on fresh blocks:  5.6%
+5. Adaptive test: groups of A B B A (30-minute blocks), up to 4 groups, stop on a win or when a 1% gain is ruled out
+   true change +0.0%: called better  1.9%, ruled out early 98.0%, mean mining 2.7 h, most 8 h
+   true change +0.5%: called better 39.2%, ruled out early 60.8%, mean mining 4.0 h, most 8 h
+   true change +1.0%: called better 90.8%, ruled out early  9.2%, mean mining 4.0 h, most 8 h
+   true change +2.0%: called better 99.9%, ruled out early  0.1%, mean mining 2.3 h, most 8 h
+   true change +5.0%: called better 100.0%, ruled out early  0.0%, mean mining 2.0 h, most 8 h
+   true change -2.0%: called better  0.0%, ruled out early 100.0%, mean mining 2.0 h, most 8 h
+6. Smallest change four 30-minute blocks can find 80% of the time
+   speed 1.1%, power 0.5%, graphs per Wh 1.2%, speed between resets 0.25%, resets 37%, proofs or shares 32%

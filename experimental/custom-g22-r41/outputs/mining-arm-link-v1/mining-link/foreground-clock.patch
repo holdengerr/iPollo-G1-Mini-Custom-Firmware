@@ -1,0 +1,88 @@
+--- a/host/src/receiver.h
++++ b/host/src/receiver.h
+@@ -14,3 +14,3 @@
+     uint32_t session, issued, pending, last_started;
+-    uint64_t now, began, last_status, deadline, gap;
++    uint64_t now, began, last_status, deadline, gap, first_started_ms;
+     bool failed, a4;
+--- a/host/src/receiver.c
++++ b/host/src/receiver.c
+@@ -117,2 +117,3 @@
+         if (f.job!=r->pending) return false;
++        if (!r->last_started) r->first_started_ms=r->now;
+         l->confirmed=true;
+--- a/host/src/thermal.h
++++ b/host/src/thermal.h
+@@ -21,3 +21,3 @@
+     void *ctx;
+-    uint64_t reference, floor;
++    uint64_t reference, floor, selected_request;
+     uint32_t bound_ms, selected;
+--- a/host/src/thermal.c
++++ b/host/src/thermal.c
+@@ -27,2 +27,12 @@
+     return false;
++}
++
++/* An untagged frame still needs the independently qualified transport
++ * bound. A tagged frame never claims a later lower bound than the request
++ * preceding its ADC access, even if all UART bytes arrived together. */
++static uint64_t sample_floor(uint64_t arrival,uint32_t bound,uint64_t request)
++{
++    if (arrival<=bound || request>arrival) return 0;
++    uint64_t transport=arrival-bound;
++    return request && request<transport ? request : transport;
+ }
+@@ -40,2 +50,7 @@
+         return halt(g);
++    /* Missed TX opportunities must not postpone the first proof of
++     * foreground liveness. Work replacement never renews this anchor. */
++    if (r->last_started && !g->query.received &&
++        (q.frame.now<r->first_started_ms ||
++         q.frame.now-r->first_started_ms>=TQ_EXPIRY)) return halt(g);
+     if (g->query.session && (g->query.session!=r->session ||
+@@ -48,3 +63,3 @@
+             r->thermal_arrival<g->bound_ms ||
+-            r->thermal_arrival-g->bound_ms!=g->floor || g->floor<=s->arm)
++            sample_floor(r->thermal_arrival,g->bound_ms,g->selected_request)!=g->floor || g->floor<=s->arm)
+             return halt(g);
+@@ -134,3 +149,5 @@
+             return halt(g);
+-        uint64_t lower=r->thermal_arrival-g->bound_ms;
++        uint64_t request=matching && r->size==TQ_TEMP_SIZE ? candidate.lower : 0;
++        if (r->size==TQ_TEMP_SIZE && !request) return halt(g);
++        uint64_t lower=sample_floor(r->thermal_arrival,g->bound_ms,request);
+         if (lower>s->arm && lower>f.thermal) {
+@@ -138,2 +155,3 @@
+             g->bcd=r->thermal_bcd;
++            g->selected_request=request;
+             g->floor=lower;
+--- a/reactor.c
++++ b/reactor.c
+@@ -14,3 +14,4 @@
+ static uint64_t now(struct nr *r) { return r->gate.supervisor.last.now; }
++extern void work_capture(uint64_t,uint32_t,uint64_t,const void *,unsigned,int);
+
+ static bool stop(struct nr *r,enum nr_fault why)
+@@ -168,4 +169,11 @@
+     ssize_t sent=pool ? send(r->pool,data,n,MSG_NOSIGNAL|MSG_DONTWAIT)
+                       : write(r->uart_out,data,n);
++    /* Last checked host monotonic ms, not acknowledgement of launch.
++     * Preserve exact outer JOB (including any short write attempt). */
++    if (kind==OUT_JOB) {
++        const struct admission *a=&host(r)->host;
++        work_capture(now(r)*1000000ULL,a->link.issued,
++            a->jobs[a->link.issued%AD_JOBS].assignment,data,(unsigned)n,(int)sent);
++    }
+     if (kind==OUT_QUERY && sent<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) {
+         ++r->stats.query_pressure;
+@@ -383,2 +391,9 @@
+     const struct tq_host *q=&r->gate.query;
++    const struct receiver *rx=&host(r)->serial;
++    if (rx->last_started && !q->received) {
++        uint64_t first=rx->first_started_ms;
++        if (t<first || t-first>=TQ_EXPIRY) return 0;
++        uint64_t left=TQ_EXPIRY-(t-first);
++        if (left<wait) wait=(unsigned)left;
++    }
+     if (q->session && q->issued) {

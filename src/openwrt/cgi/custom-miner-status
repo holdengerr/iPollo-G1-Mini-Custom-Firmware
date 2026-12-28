@@ -20,6 +20,12 @@ printf '%s' "$stats" | sed 's/[[:space:]]*$//' | sed 's/}$//'
 # Compare with current uptime even when stats have stopped advancing.
 uptime_s="$(awk 'NR==1 && $1 ~ /^[0-9]+[.][0-9]+$/ {print $1; exit}' /proc/uptime)"
 printf '%s,"status_uptime_s":%s' "$status_extra" "${uptime_s:-null}"
+# The stored mining status can predate this request when mining is stopped.
+now="$(date +%s)"
+case "$now" in
+  ''|*[!0-9]*) ;;
+  *) printf ',"rail_status_epoch":%s' "$now" ;;
+esac
 case "$rail" in
 	'{'*'}') printf ',"rail_telemetry":%s}' "$rail" ;;
 	*) printf '}' ;;

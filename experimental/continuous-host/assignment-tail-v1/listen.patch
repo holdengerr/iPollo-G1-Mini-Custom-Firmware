@@ -1,0 +1,10 @@
+--- a/tagged_worker.c
++++ b/tagged_worker.c
+@@ -243,6 +243,6 @@
+  * if the host is idle. Preserve the existing reply and STOP reserves. */
+ static bool final_service(uint64_t now)
+ {
+-    return ending.reason==3 && now<ending.cutoff &&
++    return (ending.reason==2 || ending.reason==3) && now<ending.cutoff &&
+            ending.cutoff-now>D_RESERVE+w.r.ops.reply_ms;
+ }

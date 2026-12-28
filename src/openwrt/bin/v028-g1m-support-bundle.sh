@@ -40,6 +40,16 @@ sanitize_config() {
 		"$1" > "$WORK_DIR/$2" 2>/dev/null || true
 }
 
+# Only source builds install this reporting entry point.
+(
+	set -C
+	if [ -x /usr/bin/g1-fan-samples ]; then
+		/usr/bin/g1-fan-samples 2>/dev/null || echo status=unavailable
+	else
+		echo status=missing
+	fi > "$WORK_DIR/fan-samples.txt"
+) || exit 1
+
 sanitize_json /tmp/custom-miner-stats.json custom-miner-stats.json
 sanitize_log /tmp/custom-miner.log custom-miner.log
 copy_if_present /root/g1m-mcu-loader-last.log g1m-mcu-loader-last.log

@@ -1,0 +1,90 @@
+### async_core.c
+diff --git a/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v1/async_core.c b/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v2/async_core.c
+index 5f197c6..6cd4a6d 100644
+--- a/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v1/async_core.c
++++ b/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v2/async_core.c
+@@ -88,6 +88,25 @@ bool async_accept_work(struct async_core *core, uint32_t generation,
+     return true;
+ }
+ 
++static bool capture_ready_result(struct async_core *core)
++{
++    uint8_t frame[ASYNC_RESULT_BYTES];
++    if (!core->ops.collect(core->ops.context, frame) ||
++        !core->ops.send(core->ops.context, frame))
++        return fail(core);
++    core->phase = ASYNC_ACK_PENDING;
++    if (core->ops.event)
++        core->ops.event(core->ops.context, core->generation, ASYNC_EVENT_RESULT);
++    return true;
++}
++
++bool async_capture_ready_once(struct async_core *core)
++{
++    if (core->phase != ASYNC_RUNNING) return false;
++    if (!core->ops.thermal_ok(core->ops.context)) return fail(core);
++    return capture_ready_result(core);
++}
++
+ bool async_poll_once(struct async_core *core)
+ {
+     if (core->phase != ASYNC_RUNNING)
+@@ -99,14 +118,7 @@ bool async_poll_once(struct async_core *core)
+         return fail(core);
+     if (!ready)
+         return true; /* No proof is ordinary; stay receptive to new work. */
+-    uint8_t frame[ASYNC_RESULT_BYTES];
+-    if (!core->ops.collect(core->ops.context, frame) ||
+-        !core->ops.send(core->ops.context, frame))
+-        return fail(core);
+-    core->phase = ASYNC_ACK_PENDING;
+-    if (core->ops.event)
+-        core->ops.event(core->ops.context, core->generation, ASYNC_EVENT_RESULT);
+-    return true;
++    return capture_ready_result(core);
+ }
+ 
+ bool async_accept_ack(struct async_core *core, const uint8_t ack[ASYNC_ACK_BYTES])
+
+### async_core.h
+diff --git a/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v1/async_core.h b/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v2/async_core.h
+index e28f120..03e8b29 100644
+--- a/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v1/async_core.h
++++ b/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v2/async_core.h
+@@ -40,6 +40,7 @@ void async_init(struct async_core *, const struct async_ops *);
+ bool async_accept_work(struct async_core *, uint32_t generation,
+                        const uint8_t work[ASYNC_WORK_BYTES]);
+ bool async_poll_once(struct async_core *);
++bool async_capture_ready_once(struct async_core *);
+ bool async_accept_ack(struct async_core *, const uint8_t ack[ASYNC_ACK_BYTES]);
+ enum async_result_class async_classify_result(bool validates_current,
+                                               bool validates_previous);
+
+### async_runtime.c
+diff --git a/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v1/async_runtime.c b/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v2/async_runtime.c
+index 6dd0650..7d60f33 100644
+--- a/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v1/async_runtime.c
++++ b/C:/G1MiniReverse/outputs/parallel-engineering/mcu-continuous-v2/async_runtime.c
+@@ -398,8 +398,19 @@ static void consume_byte(struct runtime_state *s, uint8_t byte)
+     s->input_count = (uint16_t)(n + 1u);
+     if (s->expected_length != 0 && s->input_count == s->expected_length) {
+         if (s->expected_length == ASYNC_WORK_BYTES) {
+-            if (s->core.generation < MAX_WORK_GENERATIONS)
+-                (void)async_accept_work(&s->core, s->core.generation + 1u, s->input);
++            if (s->core.generation < MAX_WORK_GENERATIONS) {
++                /* At the complete replacement boundary, service an already
++                 * ready old proof before staging work that overwrites it.
++                 * The host must ACK and replay this unaccepted CMD00. */
++                /* A low result goes directly to the unchanged work-admission
++                 * path; avoid advancing the sparse progress watchdog here. */
++                bool old_cycle_clear = s->core.phase != ASYNC_RUNNING ||
++                                       (read32(READY) & 1u) == 0u ||
++                                       async_capture_ready_once(&s->core);
++                if (old_cycle_clear && s->core.phase != ASYNC_ACK_PENDING &&
++                    s->core.phase != ASYNC_FAULT)
++                    (void)async_accept_work(&s->core, s->core.generation + 1u, s->input);
++            }
+         }
+         else
+             (void)async_accept_ack(&s->core, s->input);
+

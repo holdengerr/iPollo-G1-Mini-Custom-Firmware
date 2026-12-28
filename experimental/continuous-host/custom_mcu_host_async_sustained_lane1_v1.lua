@@ -1,0 +1,404 @@
+#!/usr/bin/lua
+-- Separately versioned, longer-window stock-style asynchronous work host. Offline only.
+-- Requires exclusive UART/I2C ownership and an externally qualified health hook.
+local json = require "luci.json"
+local tty = assert(arg[1], "tty required")
+local reader = assert(arg[2], "pinned witness-read-once path required")
+local proof_gate = assert(arg[3], "pinned proof_gate.arm path required")
+local health = assert(arg[4], "qualified health-check executable required")
+local max_work = tonumber(arg[5] or "64")
+local max_seconds = tonumber(arg[6] or "600")
+local relay = assert(arg[7], "pinned tcp_relay.arm path required")
+local bounded_reader = arg[8] -- asserted in main; selftest uses this slot for a fixture
+assert(max_work and max_work >= 1 and max_work <= 65534)
+assert(max_seconds and max_seconds > 0 and max_seconds <= 600)
+local ACK = string.char(0xff,0x55,5,0,0xa5,0xa5,0xbb,0x81)
+local A4 = string.char(0xff,0x55,2,0,0xa4,0xa4,0xc9,0xbc)
+local A4_REPLY = string.char(0xff,0x55,3,0,0xa4,0xa4,0xbf,0x08)
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function run_ok(s) local x = os.execute(s); return x == 0 or x == true end
+local function output(s) local p = assert(io.popen(s)); local r = p:read("*a") or ""; p:close(); return r end
+local function mono()
+  local f = assert(io.open("/proc/uptime")); local s = f:read("*l"); f:close()
+  return math.floor(assert(tonumber((s or ""):match("^(%S+)"))) * 1000000000)
+end
+local function emit(e)
+  e.run_id = e.run_id or RUN_ID
+  io.stdout:write(json.encode(e), "\n"); io.stdout:flush()
+end
+local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function unhex(s)
+  assert(type(s) == "string" and #s % 2 == 0 and not s:find("[^0-9a-fA-F]"))
+  return (s:gsub("..", function(x) return string.char(assert(tonumber(x,16))) end))
+end
+local function bxor(a,b)
+  local result,bit=0,1
+  while a>0 or b>0 do
+    if a%2 ~= b%2 then result=result+bit end
+    a=math.floor(a/2); b=math.floor(b/2); bit=bit*2
+  end
+  return result
+end
+local function crc16(s)
+  local c=0
+  for i=1,#s do
+    c = bxor(c,s:byte(i)*256)
+    for _=1,8 do c = c >= 32768 and bxor((c*2)%65536,0x1021) or (c*2 % 65536) end
+  end
+  return c
+end
+local function frame_ok(s, cmd, n)
+  if #s ~= n or s:sub(1,3) ~= string.char(0xff,0x55,cmd) then return false end
+  local c=crc16(s:sub(3,-3)); return s:byte(-2)*256+s:byte(-1) == c
+end
+local function bcd_word_ok(hi,lo)
+  for _,b in ipairs({hi,lo}) do
+    if not b or math.floor(b/16)>9 or b%16>9 then return false end
+  end
+  return true
+end
+local function sha(path)
+  local h = output("sha256sum " .. q(path) .. " 2>/dev/null"):match("^([0-9a-f]+)")
+  assert(h and #h == 64, "hash unavailable")
+  return h
+end
+local function file(path, bytes)
+  local f=assert(io.open(path,"wb")); assert(f:write(bytes)); assert(f:close())
+end
+local function atomic_file(path, bytes)
+  local temporary=path..".tmp"
+  file(temporary,bytes)
+  assert(run_ok("chmod 600 " .. q(temporary)),"private receipt chmod failed")
+  assert(os.rename(temporary,path))
+end
+local function health_ok() return run_ok(q(health) .. " runtime >/dev/null 2>&1") end
+local witness_count=0
+local function witness(boot,purpose)
+  witness_count=witness_count+1
+  assert(witness_count<=64,"witness read budget exceeded")
+  local path=RUN_DIR .. "/witness-" .. string.format("%03d",witness_count) .. ".txt"
+  local native_status=os.execute(q(bounded_reader) .. " " .. q(reader) .. " " .. q(boot) .. " " .. q(path) .. " 500")
+  local ok=native_status==0 or native_status==true
+  local f=assert(io.open(path,"rb")); local raw=f:read("*a") or ""; f:close()
+  local word=raw:match("witness_read_value register=0x4f000208 value=0x([0-9a-fA-F]+)")
+  emit({event="witness_read",monotonic_ns=mono(),sample=witness_count,
+        purpose=purpose,
+        value_hex=word,reader_exit_ok=ok,reader_native_status=native_status,
+        transcript_file=path,transcript_bytes=#raw})
+  assert(ok,"witness reader failed or timed out; transcript preserved")
+  return word and tonumber(word,16) or nil
+end
+local function pool_config()
+  local f=assert(io.open(assert(os.getenv("G1_POOL_CONFIG_JSON"),"private G1_POOL_CONFIG_JSON required"),"rb"))
+  local raw=f:read("*a"); f:close()
+  local ok, cfg=pcall(json.decode,raw)
+  assert(ok and cfg and cfg.url and cfg.user, "pool config unavailable")
+  local host,port=tostring(cfg.url):match("^[%w%+%-]+://([^:/]+):?(%d*)")
+  if not host then host,port=tostring(cfg.url):match("^([^:/]+):?(%d*)") end
+  assert(host and host:match("^[%w%.%-]+$") and port:match("^%d*$"))
+  return cfg,host,tonumber(port ~= "" and port or "3030")
+end
+local function connect_pool(cfg,host,port)
+  local base="/tmp/g1-custom-host-" .. tostring(os.time()) .. "-" .. tostring(math.random(100000,999999))
+  local inf,outf,pidf=base..".in",base..".out",base..".pid"
+  assert(run_ok("mkfifo " .. q(inf)))
+  file(outf,"")
+  assert(run_ok("(" .. q(relay) .. " " .. q(host) .. " " .. tostring(port) .. " < " .. q(inf) .. " >> " .. q(outf) .. " 2>/dev/null & echo $! > " .. q(pidf) .. ")"))
+  local writer=assert(io.open(inf,"w"))
+  local st={writer=writer,outf=outf,pidf=pidf,inf=inf,offset=0,partial="",nextid=1}
+  local function send(method,params)
+    local id=tostring(st.nextid); st.nextid=st.nextid+1
+    assert(writer:write(json.encode({jsonrpc="2.0",method=method,id=id,params=params}),"\n"))
+    assert(writer:flush()); return id
+  end
+  st.send=send
+  st.login_id=send("login",{login=cfg.user,pass=cfg.password or "x",agent="g1-custom-mcu-host/0.1"})
+  st.logged_in=false
+  st.template_id=tostring(st.nextid); st.nextid=st.nextid+1
+  assert(writer:write('{"jsonrpc":"2.0","method":"getjobtemplate","id":"' .. st.template_id .. '","params":null}\n'))
+  assert(writer:flush())
+  return st
+end
+local function poll_pool(st)
+  local f=assert(io.open(st.outf,"rb")); f:seek("set",st.offset)
+  local data=st.partial .. (f:read("*a") or ""); st.offset=f:seek(); f:close()
+  local lines={}; st.partial=""
+  while true do local p=data:find("\n",1,true); if not p then break end
+    lines[#lines+1]=data:sub(1,p-1); data=data:sub(p+1) end
+  st.partial=data; return lines
+end
+local function pool_job(j)
+  if type(j) ~= "table" or type(j.pre_pow) ~= "string" or #j.pre_pow ~= 476 or
+     j.pre_pow:find("[^0-9a-fA-F]") then return nil end
+  local d=tonumber(j.difficulty)
+  if not d or d < 1 or d > 4294967295 or d ~= math.floor(d) then return nil end
+  local id=tonumber(j.job_id); local height=tonumber(j.height)
+  if not id or not height or id < 0 or height < 0 or id ~= math.floor(id) or height ~= math.floor(height) then return nil end
+  return {prepow=unhex(j.pre_pow),difficulty=d,difficulty_text=string.format("%.0f",d),job_id=id,height=height}
+end
+local function same_job(a,b)
+  return a and b and a.job_id==b.job_id and a.height==b.height and
+         a.difficulty==b.difficulty and a.prepow==b.prepow
+end
+local function random_seed()
+  local f=assert(io.open("/dev/urandom","rb")); local s=assert(f:read(8)); f:close()
+  -- Recovered stock lane-one transformation; this version changes only seed lane.
+  local b=s:byte(3)
+  return s:sub(1,2) .. string.char(math.floor(b/64)*64 + (b%16) + 16,0) .. s:sub(5,8)
+end
+local function work_frame(job)
+  local seed=random_seed()
+  -- Stock host and Stage E use a fixed hardware trailer of one. Pool job
+  -- difficulty remains an independent exact value for accounting.
+  local body=string.char(0,0)..job.prepow..seed..string.char(0,0,0,0,0,0,0,1)
+  local c=crc16(body)
+  return string.char(0xff,0x55)..body..string.char(math.floor(c/256),c%256)
+end
+local function result_json(id,job,result)
+  local nonce="0"; for i=5,12 do
+    local carry=result:byte(i); local digits={}
+    for j=#nonce,1,-1 do local n=tonumber(nonce:sub(j,j))*256+carry
+      digits[#digits+1]=tostring(n%10); carry=math.floor(n/10) end
+    while carry>0 do digits[#digits+1]=tostring(carry%10); carry=math.floor(carry/10) end
+    nonce=table.concat(digits):reverse():gsub("^0+",""); if nonce=="" then nonce="0" end
+  end
+  local pow={}; for i=13,180,4 do
+    local n=0; for j=i,i+3 do n=n*256+result:byte(j) end
+    pow[#pow+1]=tostring(n)
+  end
+  return string.format('{"jsonrpc":"2.0","method":"submit","id":"%s","params":{"edge_bits":32,"nonce":%s,"pow":[%s],"height":%d,"job_id":%d}}',
+                       id,nonce,table.concat(pow,","),job.height,job.job_id)
+end
+local function cleanup(st)
+  if st then
+    pcall(function() st.writer:close() end)
+    os.execute("kill $(cat " .. q(st.pidf) .. " 2>/dev/null) >/dev/null 2>&1 || true")
+    os.remove(st.inf); os.remove(st.outf); os.remove(st.pidf)
+  end
+end
+-- Separately versioned asynchronous policy under offline test.
+local function async_main()
+  assert(bounded_reader,"bounded reader supervisor required")
+  assert(tty=="/dev/ttyS1" or os.getenv("G1_HOST_OFFLINE")=="1")
+  assert(max_work<=64,"bounded async work cap is 64")
+  assert(health_ok(),"initial health gate failed")
+  local boot=assert(output("cat /proc/sys/kernel/random/boot_id"):match("([0-9a-f%-]+)"))
+  RUN_ID=boot.."-async-sustained-lane1-"..tostring(os.time())
+  local run_dir=assert(os.getenv("G1_RUN_DIR"),"private G1_RUN_DIR required")
+  assert(run_dir:match("^/tmp/[A-Za-z0-9_/%.-]+$") and
+         run_ok("test -d "..q(run_dir).." && test ! -L "..q(run_dir)))
+  RUN_DIR=run_dir
+  local start=mono(); emit({event="run_start",monotonic_ns=start,profile="async-sustained-lane1-v1"})
+  local cfg,host,port=pool_config(); local st=connect_pool(cfg,host,port); ACTIVE_ST=st
+  assert(run_ok("stty -F "..q(tty).." 4000000 raw -echo -ixon -ixoff -crtscts min 0 time 1"))
+  local serial=assert(io.open(tty,"r+b")); ACTIVE_SERIAL=serial
+  local uart_raw=assert(io.open(run_dir.."/uart.rx.raw","wb")); ACTIVE_UART_RAW=uart_raw
+  assert(serial:write(A4)); assert(serial:flush()); file(run_dir.."/a4.enqueued.bin",A4)
+  emit({event="a4_enqueued",monotonic_ns=mono(),raw_frame_hex=hex(A4)})
+  local replied=false; local initial_arm=false; local rx=""; local latest=nil
+  local tracked={}; local current=nil; local awaiting_cmd01=nil; local awaiting_arm=nil
+  local awaiting_arm_since=nil
+  local last_arm_read_ns=0; local last_health_ns=start; local next_submit=1000
+  local pending={}; local seen={}; local pool_generation=1
+  local refresh_ns=tonumber(os.getenv("G1_NO_PROOF_REFRESH_SECONDS") or "60")*1000000000
+  local grace_ns=tonumber(os.getenv("G1_SAME_HEIGHT_GRACE_SECONDS") or "30")*1000000000
+  local require_distinct=os.getenv("G1_REQUIRE_DISTINCT_PREPOW")~="0"
+  local min_dwell_ns=tonumber(os.getenv("G1_MIN_NO_PROOF_DWELL_SECONDS") or "12")*1000000000
+  assert(refresh_ns>=1000000000 and refresh_ns<=60000000000 and grace_ns>=0 and grace_ns<=120000000000)
+  assert(min_dwell_ns>=0 and min_dwell_ns<=60000000000)
+  local function job_key(j)
+    return j and (tostring(j.job_id)..":"..tostring(j.height)..":"..j.difficulty_text..":"..hex(j.prepow)) or ""
+  end
+  local function dispatch(j,reason)
+    assert(initial_arm and not awaiting_arm and not awaiting_cmd01,"work dispatch ownership")
+    assert(#tracked<max_work,"work budget exceeded")
+    local frame=work_frame(j); local seed=frame:sub(243,250)
+    for _,old in ipairs(tracked) do assert(seed~=old.seed,"duplicate seed") end
+    local generation=#tracked+1
+    local path=run_dir.."/cmd00-"..generation..".bin"; file(path,frame)
+    local digest=sha(path)
+    assert(serial:write(frame)); assert(serial:flush())
+    local sent=mono()
+    local send_receipt=table.concat({"G1_CMD00_SENT_V1",boot,tostring(generation),tostring(sent),digest}," ").."\n"
+    atomic_file(run_dir.."/cmd00-"..generation..".sent",send_receipt)
+    atomic_file(run_dir.."/cmd00.sent",send_receipt)
+    local w={generation=generation,job=j,frame=frame,seed=seed,path=path,
+             cmd00_sha256=digest,sent_ns=sent,job_key=job_key(j),sensor_first=nil}
+    tracked[#tracked+1]=w; current=w; awaiting_cmd01=w
+    emit({event="work_dispatch",monotonic_ns=sent,generation_id=generation,
+          pool_generation=pool_generation,pool_job_id=j.job_id,height=j.height,
+          difficulty=j.difficulty_text,cmd00_sha256=digest,seed_hex=hex(seed),reason=reason})
+  end
+  local function validate_result(frame,w)
+    local path=run_dir.."/cmd04-"..tostring(#tracked)..".bin"
+    local native=os.execute(q(proof_gate).." "..q(w.path).." "..q(path).." >/dev/null 2>&1")
+    emit({event="candidate_proof_check",monotonic_ns=mono(),
+          generation_id=w.generation,native_status=native,valid=(native==0 or native==true)})
+    assert(native==0 or native==true or native==256 or native==1,
+           "proof verifier input/runtime failure")
+    return native==0 or native==true
+  end
+  while mono()-start<max_seconds*1000000000 do
+    local now=mono()
+    if now-last_health_ns>=2000000000 then
+      assert(health_ok(),"health gate failed"); last_health_ns=mono()
+    end
+    if awaiting_cmd01 then
+      assert(now-awaiting_cmd01.sent_ns<=3000000000,"CMD01 work acceptance timeout")
+    end
+    for _,p in pairs(pending) do assert(now-p.submit_ns<=15000000000,"pool response timeout") end
+    for _,line in ipairs(poll_pool(st)) do
+      local ok,obj=pcall(json.decode,line)
+      if ok and type(obj)=="table" then
+        if tostring(obj.id or "")==st.login_id then
+          assert(obj.result=="ok" and not obj.error,"pool login failed")
+          st.logged_in=true; emit({event="pool_login",monotonic_ns=mono(),accepted=true})
+        end
+        local j=pool_job(obj.method=="job" and obj.params or
+                         (tostring(obj.id or "")==st.template_id and obj.result or nil))
+        if j then
+          latest=j; emit({event="pool_job",monotonic_ns=mono(),pool_generation=pool_generation,
+                          pool_job_id=j.job_id,height=j.height,difficulty=j.difficulty_text})
+        end
+        local id=tostring(obj.id or "")
+        if pending[id] then
+          local p=pending[id]; pending[id]=nil
+          local accepted=obj.result=="ok"
+          emit({event="pool_response",submit_id=id,pool_accepted=accepted,
+                rejection_text=obj.error and json.encode(obj.error) or
+                               (accepted and "" or tostring(obj.result or "unknown")),
+                response_monotonic_ns=mono(),submit_monotonic_ns=p.submit_ns,
+                generation_id=p.generation,pool_generation=p.pool_generation,
+                pool_job_id=p.job_id,height=p.height,difficulty=p.difficulty,
+                cmd00_sha256=p.work_hash,cmd04_sha256=p.result_hash,
+                nonce_hex=p.nonce_hex,proof_sha256=p.proof_hash,
+                proof_signature=p.signature})
+        end
+      end
+    end
+    local chunk=serial:read(256)
+    if chunk and #chunk>0 then
+      assert(uart_raw:write(chunk)); assert(uart_raw:flush()); rx=rx..chunk
+    end
+    while #rx>=8 do
+      if rx:sub(1,2)~=string.char(0xff,0x55) then rx=rx:sub(2)
+      else
+        local cmd=rx:byte(3)
+        if cmd~=1 and cmd~=3 and cmd~=4 then rx=rx:sub(2)
+        else
+          local need=cmd==4 and 186 or 8
+          if #rx<need then break end
+          local frame=rx:sub(1,need); rx=rx:sub(need+1)
+          if cmd==3 and frame==A4_REPLY then
+            replied=true; file(run_dir.."/a4.reply.bin",frame)
+            emit({event="a4_reply",monotonic_ns=mono(),raw_frame_hex=hex(frame)})
+          elseif cmd==3 then
+            assert(frame_ok(frame,3,8) and frame:byte(4)==0 and
+                   bcd_word_ok(frame:byte(5),frame:byte(6)),"invalid raw CMD03")
+            if current and not current.sensor_first then current.sensor_first=frame end
+            emit({event="sensor_status_raw",monotonic_ns=mono(),
+                  generation_id=current and current.generation or 0,
+                  raw_frame_hex=hex(frame),sensor0_bcd_hex=hex(frame:sub(5,6))})
+          elseif cmd==1 then
+            assert(frame_ok(frame,1,8) and frame:byte(4)==0 and
+                   frame:sub(5,6)==string.char(0xa1,0xa1),"CMD01 reject or bad frame")
+            assert(awaiting_cmd01,"unexpected CMD01 acceptance")
+            local w=awaiting_cmd01; awaiting_cmd01=nil; w.accepted_ns=mono()
+            assert(w.sensor_first,"CMD01 without preceding per-work CMD03")
+            file(run_dir.."/cmd01-"..w.generation..".bin",frame)
+            emit({event="work_accepted",monotonic_ns=w.accepted_ns,generation_id=w.generation,
+                  cmd00_sha256=w.cmd00_sha256,raw_frame_hex=hex(frame)})
+          elseif cmd==4 then
+            assert(frame_ok(frame,4,186) and frame:byte(4)==0,"CMD04 CRC, node or length error")
+            assert(serial:write(ACK)); assert(serial:flush())
+            local ack_ns=mono(); file(run_dir.."/cmd05-"..#tracked..".bin",ACK)
+            emit({event="cmd05_enqueued",monotonic_ns=ack_ns,current_generation=current and current.generation or 0,
+                  raw_frame_hex=hex(ACK)})
+            assert(current and not awaiting_cmd01,"CMD04 arrived without accepted current work; ACK queued, proof quarantined")
+            assert(current.sensor_first and frame:sub(181,182)==current.sensor_first:sub(5,6) and
+                   frame:sub(183,184)==string.char(0,0),"CMD04 telemetry disagrees with accepted work CMD03")
+            local result_path=run_dir.."/cmd04-"..#tracked..".bin"; file(result_path,frame)
+            local result_hash=sha(result_path)
+            local match={}
+            for _,w in ipairs(tracked) do if validate_result(frame,w) then match[#match+1]=w end end
+            local proof_path=run_dir.."/proof-"..#tracked..".bin"; file(proof_path,frame:sub(13,180))
+            local proof_hash=sha(proof_path)
+            local signature_path=run_dir.."/identity-"..#tracked..".bin"; file(signature_path,frame:sub(5,180))
+            local signature=sha(signature_path)
+            emit({event="proof_candidates",monotonic_ns=mono(),current_generation=current.generation,
+                  matched_generations=(function() local t={} for _,w in ipairs(match) do t[#t+1]=w.generation end return t end)(),
+                  cmd04_sha256=result_hash,proof_sha256=proof_hash})
+            local chosen=#match==1 and match[1] or nil
+            local reason=nil
+            if not chosen then reason=#match==0 and "no_exact_match" or "ambiguous_generation"
+            elseif chosen.generation~=current.generation then reason="old_generation"
+            elseif not latest or chosen.job.height~=latest.height then reason="stale_height"
+            elseif chosen.job_key~=job_key(latest) and mono()-chosen.sent_ns>grace_ns then
+              reason="same_height_grace_expired" end
+            if seen[signature] then reason="duplicate_result" end
+            if reason then
+              emit({event="result_quarantined",monotonic_ns=mono(),reason=reason,
+                    current_generation=current.generation,cmd04_sha256=result_hash})
+            else
+              seen[signature]=true; local id=tostring(next_submit); next_submit=next_submit+1
+              local raw=result_json(id,chosen.job,frame); local submit_ns=mono()
+              assert(st.writer:write(raw,"\n")); assert(st.writer:flush())
+              local p={submit_ns=submit_ns,generation=chosen.generation,pool_generation=pool_generation,
+                       job_id=chosen.job.job_id,height=chosen.job.height,
+                       difficulty=chosen.job.difficulty_text,work_hash=chosen.cmd00_sha256,
+                       result_hash=result_hash,nonce_hex=hex(frame:sub(5,12)),
+                       proof_hash=proof_hash,signature=signature}; pending[id]=p
+              emit({event="pool_submit",monotonic_ns=submit_ns,submit_id=id,
+                    submit_monotonic_ns=submit_ns,generation_id=p.generation,
+                    pool_generation=p.pool_generation,pool_job_id=p.job_id,height=p.height,
+                    difficulty=p.difficulty,cmd00_sha256=p.work_hash,cmd04_sha256=p.result_hash,
+                    nonce_hex=p.nonce_hex,proof_sha256=p.proof_hash,proof_signature=p.signature})
+            end
+            current=nil; awaiting_arm=#tracked+1; awaiting_arm_since=mono()
+          end
+        end
+      end
+    end
+    now=mono()
+    if replied and not initial_arm and now-last_arm_read_ns>=200000000 then
+      last_arm_read_ns=now; local word=witness(boot,"initial_arm")
+      if word==0x4dc10001 then initial_arm=true
+      elseif word and word~=0x5f3eb671 and word~=0x4db5e101 and word~=0x4db5e102 then
+        error(string.format("unexpected first ARM witness 0x%08x",word)) end
+    end
+    if awaiting_arm and #tracked<max_work and now-last_arm_read_ns>=200000000 then
+      assert(now-awaiting_arm_since<=3000000000,"next ARM timeout")
+      last_arm_read_ns=now; local word=witness(boot,"next_arm")
+      if word==0x4dc10000+awaiting_arm then awaiting_arm=nil; awaiting_arm_since=nil
+      elseif word and word~=0x4dc40000+(awaiting_arm-1) and
+             word~=0x4dc30000+(awaiting_arm-1) and
+             word~=0x4dc20000+(awaiting_arm-1) and
+             word~=0x4dc10000+(awaiting_arm-1) then
+        error(string.format("unexpected next ARM witness 0x%08x",word)) end
+    end
+    if initial_arm and st.logged_in and latest and not awaiting_cmd01 and not awaiting_arm and
+       #tracked<max_work then
+      local prior=tracked[#tracked]
+      local distinct_ok=not require_distinct or not prior or latest.prepow~=prior.job.prepow
+      if distinct_ok then
+        if not current then dispatch(latest,"initial_or_post_result")
+        elseif current.job_key~=job_key(latest) and now-current.sent_ns>=min_dwell_ns then
+          dispatch(latest,"changed_job")
+        elseif now-current.sent_ns>=refresh_ns then dispatch(latest,"no_proof_refresh") end
+      end
+    end
+    if #tracked>=max_work and not current and next(pending)==nil then break end
+  end
+  assert(#tracked>=max_work and not current and next(pending)==nil,"bounded_window_expired")
+  uart_raw:close(); ACTIVE_UART_RAW=nil; serial:close(); ACTIVE_SERIAL=nil
+  cleanup(st); ACTIVE_ST=nil
+  emit({event="run_end",monotonic_ns=mono(),wall_watts=json.null})
+end
+local ok,err=pcall(async_main)
+if not ok then
+  if ACTIVE_SERIAL then pcall(function() ACTIVE_SERIAL:close() end) end
+  if ACTIVE_UART_RAW then pcall(function() ACTIVE_UART_RAW:close() end) end
+  if ACTIVE_ST then cleanup(ACTIVE_ST) end
+  if RUN_ID then emit({event="run_end",monotonic_ns=mono(),stop_reason=tostring(err)}) end
+  io.stderr:write("custom_host_stop: ",tostring(err),"\n"); os.exit(1)
+end

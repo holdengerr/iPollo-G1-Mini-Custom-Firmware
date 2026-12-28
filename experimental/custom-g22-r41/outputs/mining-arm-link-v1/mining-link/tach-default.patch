@@ -1,0 +1,18 @@
+--- tach.c
++++ native_tach.c
+@@ -58,9 +58,12 @@
+     char buf[1024];
+     struct stat st;
+     if (readlinkat(proc,"exe",buf,sizeof buf)!=(ssize_t)sizeof exe-1 ||
+-        memcmp(buf,exe,sizeof exe-1) ||
+-        read_one(proc,"cmdline",buf,sizeof buf,uid,&st)!=(ssize_t)sizeof argv_bytes ||
+-        memcmp(buf,argv_bytes,sizeof argv_bytes)) return false;
++        memcmp(buf,exe,sizeof exe-1)) return false;
++    /* The pinned reader defaults to the same file with no argument.
++     * Compare terminating NULs as well. Reject extra or empty arguments. */
++    ssize_t args=read_one(proc,"cmdline",buf,sizeof buf,uid,&st);
++    if (!(args==(ssize_t)sizeof exe && !memcmp(buf,exe,sizeof exe)) &&
++        !(args==(ssize_t)sizeof argv_bytes && !memcmp(buf,argv_bytes,sizeof argv_bytes))) return false;
+     ssize_t n=read_one(proc,"stat",buf,sizeof buf,uid,&st);
+     if (n<1 || memchr(buf,0,n)) return false;
+     const char *p=buf;

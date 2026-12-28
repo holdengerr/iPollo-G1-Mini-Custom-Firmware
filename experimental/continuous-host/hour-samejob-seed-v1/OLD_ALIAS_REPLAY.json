@@ -1,0 +1,12 @@
+{
+  "status": "pass",
+  "work_frames": 18,
+  "native_window_frames": 16,
+  "all_alias_frames": 18,
+  "matched_generations": [
+    1,
+    18
+  ],
+  "quarantine": "ambiguous_generation",
+  "pool_submits": 0
+}
