@@ -110,16 +110,39 @@ mcu_init() {
 		[ "$status_rc" -eq 0 ] || rc=$status_rc
 	fi
 	echo "mcu-init finished_at=$(date -u +%FT%TZ) result=$rc" >> "$tmp"
-	cat "$tmp"
-	cp "$tmp" "$MCU_DIAG_LOG.tmp" 2>/dev/null && mv "$MCU_DIAG_LOG.tmp" "$MCU_DIAG_LOG"
+	if [ "$rc" -eq 0 ]; then
+        select_miner_uart "$tmp" || rc=1
+    fi
+    cat "$tmp"
+	cp "$tmp" "$MCU_DIAG_LOG.tmp" 2>/dev/null && mv "$MCU_DIAG_LOG.tmp" "$MCU_DIAG_LOG" || rc=1
 	rm -f "$tmp"
 	return "$rc"
+}
+
+select_miner_uart() {
+    local bus
+    bus="$(awk '
+        /^mcu-init started_at=/ { starts++ }
+        /^mcu-loader .*stage=verify result=ok/ { verify++; v=$2; if ($0 !~ /^mcu-loader bus=[012] stage=verify result=ok$/) bad=1 }
+        /^firmware loaded/ { loads++; b=$5; if ($0 !~ /^firmware loaded on bus [012] after reset$/) bad=1 }
+        /^mcu bus=/ { status++; st=$2; if ($0 !~ /^mcu bus=[012] slave=0x7e$/) bad=1 }
+        /^mcu-init finished_at=/ { ends++; last=NR; if ($NF!="result=0") bad=1 }
+        END { if (bad || starts!=1 || ends!=1 || last!=NR || verify!=1 || loads!=1 || status!=1 || v!=("bus=" b) || st!=v) exit 1
+              print b }
+    ' "$1")" || return 1
+    case "$bus" in 0|1|2) ;; *) return 1 ;; esac
+    MINER_UART="/dev/ttyS$((bus + 1))"
+    echo "selected MCU bus $bus and mining UART $MINER_UART"
 }
 
 start_debug_capture() {
 	local file baud
 	[ "$(cfg debug_uart_readback_enabled 0)" = "1" ] || return 0
 	[ "$(cfg debug_uart_readback_source stock)" = "debug-uart" ] || return 0
+	if [ "${MINER_UART:-}" = "/dev/ttyS2" ]; then
+		echo "debug capture skipped: /dev/ttyS2 is the mining UART" >> "$LOG_FILE"
+		return 0
+	fi
 	[ -x /usr/bin/g1m-debug-capture ] || return 0
 	[ -c /dev/ttyS2 ] || return 0
 
@@ -149,7 +172,6 @@ preflight() {
 	[ -x /usr/bin/custom-serialctl ] || { echo "missing /usr/bin/custom-serialctl"; return 1; }
 	[ -x /usr/bin/custom-mcu-loader ] || { echo "missing /usr/bin/custom-mcu-loader"; return 1; }
 	[ -f "$MINER_SCRIPT" ] || { echo "missing custom miner: $MINER_SCRIPT"; return 1; }
-	[ -c /dev/ttyS1 ] || { echo "missing /dev/ttyS1"; return 1; }
 	[ -n "$url" ] || { echo "missing grin pool url"; return 1; }
 	[ -n "$user" ] || { echo "missing grin pool user"; return 1; }
 	[ "$user" != "CHANGE_ME" ] || { echo "pool user is still CHANGE_ME"; return 1; }
@@ -185,10 +207,17 @@ start() {
 		led_fault
 		return 1
 	}
+	MINER_UART=""
 	echo "running standalone custom MCU init" >> "$LOG_FILE"
 	mcu_init >> "$LOG_FILE" 2>&1 || {
 		echo "MCU init failed; miner not started" >> "$LOG_FILE"
 		mark_failure "mcu-init-failed"
+		led_fault
+		return 1
+	}
+	[ -c "$MINER_UART" ] || {
+		echo "MCU bus to mining UART selection failed; miner not started" >> "$LOG_FILE"
+		mark_failure "uart-route-unqualified"
 		led_fault
 		return 1
 	}
@@ -234,7 +263,7 @@ start() {
 	export OK_LED="${OK_LED:-/sys/class/leds/green:pwr}"
 	export INTER_WORK_FRAME_DELAY_MS="${INTER_WORK_FRAME_DELAY_MS:-30}"
 	export G1M_POOL_JSON="${G1M_POOL_JSON:-$(/usr/bin/g1m-config pool-json 2>/dev/null)}"
-	if [ -x /usr/bin/g1-railmon ] && [ "$(cfg rail_telemetry_enabled 1)" = "1" ]; then
+	if [ "$MINER_UART" = /dev/ttyS1 ] && [ -x /usr/bin/g1-railmon ] && [ "$(cfg rail_telemetry_enabled 1)" = "1" ]; then
 		start-stop-daemon -K -p /var/run/g1-railmon.pid -s TERM >/dev/null 2>&1 || true
 		killall g1-railmon >/dev/null 2>&1 || true
 		rm -f /var/run/g1-railmon.pid
@@ -247,7 +276,7 @@ start() {
 		) >> "$LOG_FILE" 2>&1 &
 	fi
 	start-stop-daemon -S -p "$PID_FILE" -m -b -x "$MINER_SUPERVISOR" -- \
-		/usr/bin/lua "$MINER_SCRIPT" 31536000 180 "$STATS_FILE" /dev/ttyS1 1800 0 0 0 1 1 0.614 1 30 >> "$LOG_FILE" 2>&1 || {
+		/usr/bin/lua "$MINER_SCRIPT" 31536000 180 "$STATS_FILE" "$MINER_UART" 1800 0 0 0 1 1 0.614 1 30 >> "$LOG_FILE" 2>&1 || {
 		mark_failure "miner-launch-failed"
 		led_fault
 		return 1

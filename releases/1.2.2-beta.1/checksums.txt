@@ -1,0 +1,3 @@
+d2f906cddfc51267ccf39b416044be427b7b4f8011bf36881ab15fc786f7fdd1  G1M-1.2.2-beta.1-rootfs.squashfs
+e89c254788ea1832b6a22da619bf78941d2418495dbed78f192b9920c96ef777  G1M-1.2.2-beta.1.img
+fb1c3211e5c29802801bdd66bd9cf1c24a1cabcb12d07f9f7cbf0eda7d4f3ee0  G1M-1.2.2-beta.1.img.gz

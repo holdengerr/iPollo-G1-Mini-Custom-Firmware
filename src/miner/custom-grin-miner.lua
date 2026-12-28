@@ -534,6 +534,8 @@ stats = {
   uart_result_acks = 0,
   uart_result_nacks = 0,
   uart_drain_bytes = 0,
+  mining_uart = tty,
+  uart_runtime_rx_bytes = 0,
   accepted = 0,
   rejected = 0,
   submit_ok = 0,
@@ -1591,6 +1593,7 @@ local function main()
   local duplicate_proof_relax_window_epoch = os.time()
   local duplicate_proof_relax_window_count = 0
   local buf = {}
+  local partial_since = nil
   local result_no = 0
   local submit_id_to_job = {}
   local last_sent_stratum_job_key = nil
@@ -2451,7 +2454,7 @@ local function main()
   end
 
   local function recoverable_resync_type(typ)
-    return false
+    return typ == 0x03
   end
 
   local function crc_resync_bucket(embedded_at)
@@ -2795,10 +2798,38 @@ local function main()
 
     local chunk = serial:read(256)
     if chunk and #chunk > 0 then
+      stats.uart_runtime_rx_bytes = stats.uart_runtime_rx_bytes + #chunk
       for i = 1, #chunk do buf[#buf + 1] = string.byte(chunk, i) end
+    end
+    -- Drain coalesced frames even when the next serial read is empty.
+    -- Bound each pass so the pool and cooling loop regain control.
+    for rx_step = 1, 64 do
+      if #buf < 4 then break end
       while #buf >= 2 and not (buf[1] == 0xff and buf[2] == 0x55) do table.remove(buf, 1) end
-      if #buf >= 4 then
+      if #buf < 4 then break end
+      do
         local need = expected_len(buf[3])
+        if need and #buf < need then
+          -- A short read alone never proves truncation. Require a stalled
+          -- result and two contiguous independently checked status frames.
+          if need ~= 186 then partial_since = nil; break end
+          local stamp = monotonic_ms()
+          partial_since = partial_since or stamp
+          if stamp - partial_since < 1500 then break end
+          local offset
+          for pos = 5, #buf - 15 do
+            local function valid_status(i)
+              return buf[i] == 255 and buf[i+1] == 85 and buf[i+2] == 3
+                and crc_ccitt(buf, i+2, i+5) == buf[i+6]*256 + buf[i+7]
+            end
+            if valid_status(pos) and valid_status(pos+8) then offset = pos; break end
+          end
+          if not offset then break end
+          for _ = 1, offset-1 do table.remove(buf,1) end
+          stats.uart_partial_recoveries = (stats.uart_partial_recoveries or 0) + 1
+          need = 8
+        end
+        partial_since = nil
         if not need then
           table.remove(buf, 1)
         elseif #buf >= need then
