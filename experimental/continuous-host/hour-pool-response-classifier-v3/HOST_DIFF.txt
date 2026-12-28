@@ -1,0 +1,37 @@
+--- host-v2
++++ host-v3
+@@ -300,6 +300,22 @@
+   local last_arm_read_ns=0; local last_health_ns=start; local next_submit=1000
+   local pending={}; local seen={}; local pool_generation=1
+   local reissue_pending=nil; local acknowledged_prior_hash=nil; local prior_ack_attempts=0
++  local function only_completed_submit_accepts(lines)
++    -- This check is deliberately narrower than "no job method". A partial
++    -- line, unknown ID, rejection, or ambiguous response retains the existing
++    -- proof quarantine. The lines are requeued for ordinary pool processing.
++    if #lines==0 or #st.partial~=0 then return false end
++    local ids={}
++    for _,line in ipairs(lines) do
++      local ok,obj=pcall(json.decode,line)
++      local id=ok and type(obj)=="table" and tostring(obj.id or "") or ""
++      if not ok or type(obj)~="table" or obj.method~=nil or obj.params~=nil or
++         obj.result~="ok" or obj.error~=nil and obj.error~=json.null or
++         not pending[id] or ids[id] then return false end
++      ids[id]=true
++    end
++    return true
++  end
+   local refresh_ns=tonumber(os.getenv("G1_NO_PROOF_REFRESH_SECONDS") or "60")*1000000000
+   local grace_ns=tonumber(os.getenv("G1_SAME_HEIGHT_GRACE_SECONDS") or "30")*1000000000
+   local require_distinct=os.getenv("G1_REQUIRE_DISTINCT_PREPOW")~="0"
+@@ -552,6 +568,11 @@
+             local prior_pool_offset=st.offset
+             local deferred_pool_lines=poll_pool(st)
+             local pool_activity=st.offset>prior_pool_offset or #deferred_pool_lines>0
++            if pool_activity and only_completed_submit_accepts(deferred_pool_lines) then
++              pool_activity=false
++              emit({event="submit_responses_deferred_during_validation",
++                    monotonic_ns=mono(),response_count=#deferred_pool_lines})
++            end
+             if #deferred_pool_lines>0 then
+               st.partial=table.concat(deferred_pool_lines,"\n").."\n"..st.partial
+             end

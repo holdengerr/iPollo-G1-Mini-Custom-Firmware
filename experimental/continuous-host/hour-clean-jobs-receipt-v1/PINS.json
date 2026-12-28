@@ -1,0 +1,8 @@
+{
+  "profile": "hour-clean-jobs-receipt-v1",
+  "base_host_sha256": "b9ed7d5d70c0ba2653e841cc0382ecd8cda1c2ce8e16825fffc96df883f0ecf8",
+  "candidate_host_sha256": "340cefd47c3eb015fcded3deed02a3a9ddbb1779a8577b7e0a2faf7abe651531",
+  "source_hunks": 2,
+  "runtime_policy_changes": 0,
+  "physical_attempts": 0
+}

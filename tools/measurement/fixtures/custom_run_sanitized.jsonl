@@ -1,0 +1,4 @@
+{"event":"run_start","monotonic_ns":0}
+{"event":"pool_submit","submit_id":"example-1","submit_monotonic_ns":30180000000,"generation_id":3,"pool_generation":1,"pool_job_id":0,"height":1,"difficulty":"1","cmd00_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cmd04_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","proof_signature":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+{"event":"pool_response","submit_id":"example-1","submit_monotonic_ns":30180000000,"response_monotonic_ns":30410000000,"generation_id":3,"pool_generation":1,"pool_job_id":0,"height":1,"difficulty":"1","cmd00_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cmd04_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","proof_signature":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","pool_accepted":true}
+{"event":"run_end","monotonic_ns":180060000000}
