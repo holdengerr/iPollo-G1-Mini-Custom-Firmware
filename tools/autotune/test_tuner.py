@@ -5,8 +5,8 @@ def win(profile, gps=1.665, watts=102.0, uniq=0.86, hours=2.0, block=None, reset
     T = 3600 * hours; w = dict(name="w", profile=profile, seconds=T, coverage=1.0, graphs=gps * T, resets=resets * T / 60, unique_valid=round(gps * T / 42 * uniq),
              accepted_difficulty=round(gps * T / 42 * uniq * .98), energy_wh=watts * hours if energy else None, energy_seconds=T if energy else None, block=block, protections_ok=ok, profile_verified=ok)
     w.update(k); return w
-def pair(n=2, hours=2.0, cand=None, base=None):
-    return [win(BASE, hours=hours, block=i, **(base or {})) for i in range(n)] + [win(LOW, hours=hours, block=i, **(cand or {})) for i in range(n)]
+def pair(n=2, hours=2.0, cand=None, base=None):          # A B, B A, A B ...
+    return [win(BASE, hours=hours, block=i, start=2 * i + i % 2, **(base or {})) for i in range(n)] + [win(LOW, hours=hours, block=i, start=2 * i + 1 - i % 2, **(cand or {})) for i in range(n)]
 class T(unittest.TestCase):
     def act(self, w, o="performance", **k): return t.decide(w, o, **k)["action"]
     def test_display_factor_used_once(self):
@@ -49,6 +49,23 @@ class T(unittest.TestCase):
     def test_archive_never_promotes(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "operating_points.json"), encoding="utf-8") as f: W = json.load(f)["windows"]
         for o in t.OBJECTIVES: self.assertEqual(self.act(W, o, budget=95 if o == "power_budget" else None), "hold")
+    def test_order_must_be_balanced(self):
+        w = pair(hours=60, cand=dict(gps=1.75)); w[1]["start"], w[3]["start"] = 2, 3
+        r = t.decide(w, "performance"); self.assertEqual((r["action"], r["needs"]), ("confirm", ["test order not shown to be balanced"]))
+    def test_steady_drift_cancels(self):
+        for flip, act in ((True, "hold"), (False, "confirm")):
+            W = []
+            for i, p in enumerate((BASE, LOW, LOW, BASE) if flip else (BASE, LOW, BASE, LOW)): W.append(win(p, gps=1.6 * (1 + .012 * i), hours=8, block=i // 2, start=i))
+            self.assertEqual(self.act(W), act)
+    def test_blocks_that_disagree_do_not_win(self):
+        w = pair(hours=4, cand=dict(gps=1.70)); self.assertNotEqual(self.act(w), "hold"); w[2]["graphs"] *= 1.03; w[3]["graphs"] *= .97; self.assertEqual(self.act(w), "hold")
+    def test_planned_looks(self):
+        for k, c in ((1, 1.645), (2, 1.678), (3, 1.710), (4, 1.733)): self.assertAlmostEqual(t.obf(k), c, 2)      # published table values
+        w = pair(hours=.25, cand=dict(gps=1.70)); self.assertNotEqual(self.act(w), "hold"); r = t.decide(w, "performance", look=1, looks=4)
+        self.assertEqual((r["action"], r["next"]), ("hold", "run the next planned group"))
+        self.assertEqual(t.decide(pair(hours=4), "performance", look=1, looks=4)["next"], "stop")
+        with self.assertRaises(ValueError): t.decide(w, "performance", look=3, looks=2)
+    def test_reset_count_sets_the_error(self): self.assertGreater(t.graph_error(1000, 30, 600), 1.3 * t.graph_error(1000, 15, 600))
     def test_plan(self):
         self.assertAlmostEqual(t.seconds_needed(.05, "shares") / 3600, 40.6, 0); self.assertLess(t.seconds_needed(.01), 6000)
 if __name__ == "__main__": unittest.main()

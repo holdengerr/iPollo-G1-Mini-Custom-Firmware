@@ -7,8 +7,12 @@ python tuner.py report operating_points.json
 python tuner.py decide operating_points.json efficiency
 python tuner.py decide operating_points.json power_budget --budget 95
 python tuner.py plan
+python import_sessions.py EXPERIMENT.json results.json
+python tuner.py decide results.json efficiency --look 1 --looks 2
 python replay.py
+python validate.py
 python test_tuner.py
+python test_import.py
 ```
 
 | File | Purpose |
@@ -16,6 +20,8 @@ python test_tuner.py
 | `tuner.py` | Measures, limits, decisions, test-time planner |
 | `operating_points.json` | 52 archived windows, June to December 2026, each with a source hash |
 | `build_dataset.py`, `july_unique.csv` | Rebuild that file from the private archive |
+| `import_sessions.py` | Turns native ARM session folders into windows |
+| `validate.py`, `validate.txt` | How often the engine is wrong, and the last result |
 | `replay.py` | Runs the archive through the engine |
 
 ## Measures
@@ -25,8 +31,11 @@ python test_tuner.py
 | Raw graph rate | Change in `0x41000040` ÷ observed seconds. Includes time lost to resets |
 | Effective graph rate | 42 × unique valid proofs ÷ seconds |
 | Yield | Effective ÷ raw |
+| Speed between resets | (Graphs + 2.01 × resets) ÷ seconds. Shows whether a clock drives the search |
+| Delivery | Accepted shares ÷ verified proofs |
+| Graph efficiency | Graphs per Wh of wall energy. Decides between settings |
 | Credit per hour | Accepted **difficulty** ÷ hours. A share count only at difficulty 1 |
-| Credit per kWh | Accepted difficulty ÷ whole-machine wall energy over the same window |
+| Accepted mining efficiency (credit per kWh) | Accepted difficulty ÷ whole-machine wall energy over the same window |
 | Utilization | Graphs ÷ (graphs + 2.01 × resets) |
 | Coverage | Part of the window with usable counter readings |
 
@@ -49,6 +58,30 @@ python test_tuner.py
 | `low_power` | Least power while keeping 90 % of installed speed (`--floor`) |
 | `power_budget` | Most graphs under `--budget` watts |
 
+## How often it is wrong
+
+`replay.py` counted 5 to 8 % false gains against a 5 % target. **That spread was mostly luck.** It used one way of cutting the July runs into 63 pairs, and a true 5 % gives anything from 1.6 to 8.7 % on that few. Over every starting minute the rate is 5.4 % for 5 and 10 minute blocks, and 5 % is within the uncertainty.
+
+| Cause checked | False gains | What the engine does |
+|---|---:|---|
+| Neighbouring minutes related to each other | None found | Nothing needed |
+| Checking after each of 4 groups | 12 % | Planned looks: 5 % |
+| Best of 4 candidates | 15 % | Corrects for the number tested: 5 % |
+| Judging a setting on the history that suggested it | 18 % | Promotes only on new matched blocks: 5 % |
+| Drift of 1 % an hour, order A A B B | 90 % | Needs a balanced order. A B B A: 6 % |
+
+Resets explain nearly all the noise in the graph rate. They arrive at random and each costs about two graphs. The error now comes from the reset count, so a setting that resets more gets a wider one.
+
+**Planned looks.** Fix the number of looks before the test and give it as `--looks`. Early looks need stronger evidence. The engine says `stop` when a 1 % gain is ruled out. With up to 4 groups of four 30 minute blocks:
+
+| True change | Called better | Mean mining |
+|---:|---:|---:|
+| 0 % | 2 % | 2.7 h |
+| +1 % | 91 % | 4.0 h |
+| +2 % | 100 % | 2.3 h |
+
+If blocks of one test disagree more than chance allows, the error grows to match. Choose the objective before the run too. Trying all five and keeping the best is another way to be fooled.
+
 ## Test time per setting
 
 One-sided 95 % confidence, 80 % chance of finding a real gain:
@@ -64,6 +97,18 @@ One-sided 95 % confidence, 80 % chance of finding a real gain:
 
 Run at least two blocks in the order A B B A. The noise figures come from one July campaign and December energy windows. They do not cover slow drift between days. Confirming that yield is not 5 % worse takes about 37 hours per setting, so do it only for a winner.
 
+## Importing sessions
+
+`EXPERIMENT.json` lists the session folders with block number and profile, plus settling time and window length. Nothing in the logs is edited by hand. `--check DIR` prints one session.
+
+- Files used: `graphs`, `recoveries`, `observations`, `clocks`, `status.txt`, `power.csv`, `faults`, `tuned-*.json` and `.events`.
+- A proof counts in the window in which it arrived, and its accepted share goes with it.
+- Energy is the meter's own total between its first and last change inside the window. The power samples are only a cross-check.
+- Missing files give null. Damaged, cut-off or mixed-up files raise an error.
+- Without a `clocks` file, `profile_verified` stays null and the engine cannot promote.
+
+Tested on R9 to R36 sessions and on synthetic four-block runs. **R39 has not run yet**, so its own output is untested. The receipt and ledger audit is a separate check, still done by `analyze.py`.
+
 ## Telemetry contract
 
 One record per window. Use `null` for anything not measured, never zero.
@@ -72,12 +117,13 @@ One record per window. Use `null` for anything not measured, never zero.
 |---|---|
 | `name`, `source` | Run identity, and file with hash |
 | `profile` | `ddr_mhz`, `second`, `vddr_mv`, `vcore_mv`. Voltages are configured targets |
+| `start` | Window start on the miner's uptime clock. Shows the test order |
 | `block` | Same value for the settings tested together in one A B B A group |
 | `seconds`, `coverage` | Window length, and the usable part of it |
 | `graphs`, `graphs_source` | Counter change, and `counter`, `display_average` or `display_samples` |
 | `resets` | Watchdog resets |
 | `unique_valid` | Locally verified, distinct proofs |
-| `accepted_difficulty` | Sum of accepted difficulty |
+| `accepted`, `accepted_difficulty` | Accepted shares, and their summed difficulty |
 | `energy_wh`, `energy_seconds` | Wall meter total change, and its own duration |
 | `max_sensor_code` | Highest raw sensor reading, as the decimal digits shown |
 | `protections_ok` | True only if fan, temperature, rail and control checks held for the whole window |
