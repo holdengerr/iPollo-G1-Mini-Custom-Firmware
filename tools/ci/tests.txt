@@ -69,3 +69,9 @@ g22-staged-replay | - | experimental/g22-source-staged/source_async | python3 -B
 g22-longrun-ack | cc riscv | experimental/g22-longrun-ack-marker-v1 | python3 -B test.py
 g22-parser-recovery | cc riscv | experimental/g22-parser-recovery-v2 | python3 -B test.py
 g22-rail-observation | cc riscv | experimental/g22-source-rail-observation-v1 | python3 -B test.py
+# --- fan behaviour when a sensor or the control loop stops
+fan-loss | lua | . | $LUA scripts/test-fan-loss.lua
+pool-fifo | cc lua linux | . | cc -shared -fPIC -Wall -Wextra -Werror tools/ci/lua/nixio_signal.c -o $T/nixio.so && export LUA_CPATH="$T/?.so" && $LUA scripts/test-pool-fifo.lua && { { sleep 0.3; $LUA scripts/test-pool-fifo.lua broken; echo $? > $T/code; } | true; test "$(cat $T/code)" = 0; }
+result-history | lua | . | $LUA scripts/test-result-history.lua
+pwm-helper | cc | . | cc -O2 -Wall -Wextra -Werror scripts/test-pwmctl.c -o $T/t && $T/t
+cooling-status | node | . | $NODE scripts/test-cooling-status.cjs
